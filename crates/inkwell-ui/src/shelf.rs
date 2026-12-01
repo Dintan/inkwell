@@ -1,16 +1,15 @@
-//! Minimalist 3-column Library Shelf with 0.74 Paperwhite aspect-ratio cover cards.
+//! Brutalist × Bauhaus 3-column Library Shelf with 0.74 Paperwhite cover cards.
 
 use crate::draw::{
-    draw_cover_image, draw_hline, draw_ui_text, draw_ui_text_centered, fill_rect,
-    fill_rounded_rect, stroke_rect, stroke_rounded_rect, wrap_ui_text, UiFont,
+    draw_cover_image, draw_hline, draw_ui_text, draw_ui_text_centered, draw_ui_text_right,
+    draw_vline, fill_rect, stroke_rect, wrap_ui_text, UiFont,
 };
 use inkwell_core::{BookEntry, GrayBuffer};
 
-const HEADER_H: i32 = 96;
-const FOOTER_H: i32 = 76;
-const MARGIN_X: i32 = 52;
-const COL_GAP: i32 = 38;
-const ROW_GAP: i32 = 42;
+const HEADER_H: i32 = 76;
+const FOOTER_H: i32 = 72;
+const MARGIN_X: i32 = 32;
+const COL_GAP: i32 = 26;
 const COLS: usize = 3;
 const ROWS: usize = 2;
 pub const BOOKS_PER_PAGE: usize = COLS * ROWS;
@@ -35,6 +34,7 @@ struct ShelfLayout {
     cover_w: i32,
     cover_h: i32,
     cell_h: i32,
+    row_gap: i32,
     grid_top: i32,
     dark_btn: (i32, i32, i32, i32),
     settings_btn: (i32, i32, i32, i32),
@@ -45,30 +45,39 @@ struct ShelfLayout {
 fn compute_layout(width: u32, height: u32) -> ShelfLayout {
     let w = width as i32;
     let h = height as i32;
+
     let avail_w = w - 2 * MARGIN_X - (COLS as i32 - 1) * COL_GAP;
     let cover_w = (avail_w / COLS as i32).max(120);
     let cover_h = ((cover_w as f32) / COVER_ASPECT).round() as i32;
-    let meta_h = 128; // series badge + 2-line title + author
+    let meta_h = 118; // 2-line title + normalized author + 3px progress rule
     let cell_h = cover_h + meta_h;
-    let grid_top = HEADER_H + 38;
 
-    let btn_h = 46;
-    let btn_y = (HEADER_H - btn_h) / 2;
+    let content_h = (h - HEADER_H - FOOTER_H).max(cell_h * ROWS as i32);
+    let slack_y = (content_h - cell_h * ROWS as i32).max(0);
+    // Equal architectural vertical rhythm: top pad == row gap == bottom pad
+    let gap_unit = (slack_y / 3).max(24);
+    let row_gap = gap_unit;
+    let grid_top = HEADER_H + (slack_y - row_gap) / 2;
+
+    // Top exposed structural bar cells (full bar height above 2px bottom border)
+    let bar_h = HEADER_H - 2;
     let settings_w = 112;
-    let dark_w = 122;
-    let settings_btn = (w - MARGIN_X - settings_w, btn_y, settings_w, btn_h);
-    let dark_btn = (settings_btn.0 - 16 - dark_w, btn_y, dark_w, btn_h);
+    let dark_w = 152;
+    let settings_btn = (w - settings_w, 0, settings_w, bar_h);
+    let dark_btn = (settings_btn.0 - dark_w, 0, dark_w, bar_h);
 
-    let footer_y = h - FOOTER_H + 14;
-    let nav_w = 140;
-    let nav_h = 46;
-    let prev_btn = (MARGIN_X, footer_y, nav_w, nav_h);
-    let next_btn = (w - MARGIN_X - nav_w, footer_y, nav_w, nav_h);
+    // Bottom exposed structural rail cells (full rail height below 2px top border)
+    let footer_y = h - FOOTER_H + 2;
+    let footer_cell_h = FOOTER_H - 2;
+    let nav_w = 168;
+    let next_btn = (w - nav_w, footer_y, nav_w, footer_cell_h);
+    let prev_btn = (next_btn.0 - nav_w, footer_y, nav_w, footer_cell_h);
 
     ShelfLayout {
         cover_w,
         cover_h,
         cell_h,
+        row_gap,
         grid_top,
         dark_btn,
         settings_btn,
@@ -81,7 +90,7 @@ fn card_rect(layout: &ShelfLayout, slot: usize) -> (i32, i32, i32, i32) {
     let col = (slot % COLS) as i32;
     let row = (slot / COLS) as i32;
     let x = MARGIN_X + col * (layout.cover_w + COL_GAP);
-    let y = layout.grid_top + row * (layout.cell_h + ROW_GAP);
+    let y = layout.grid_top + row * (layout.cell_h + layout.row_gap);
     (x, y, layout.cover_w, layout.cell_h)
 }
 
@@ -90,7 +99,24 @@ fn in_rect(rect: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
     x >= rect.0 && x < rect.0 + rect.2 && y >= rect.1 && y < rect.1 + rect.3
 }
 
-/// Render the Library Shelf view into `buf` (in light-mode coordinates; `DisplayBackend` inverts on Dark Mode).
+/// Normalize author names from `"Last, First"` to `"First Last"` (e.g. `"Ruocchio, Christopher"` -> `"Christopher Ruocchio"`).
+pub fn normalize_author(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((last, first)) = trimmed.split_once(',') {
+        // Only flip when there is a single comma (avoids mangling "Author A, Author B, Author C")
+        if !first.contains(',') {
+            let f = first.trim();
+            let l = last.trim();
+            if !f.is_empty() && !l.is_empty() {
+                return format!("{f} {l}");
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Render the Brutalist × Bauhaus Library Shelf view into `buf`
+/// (in light-mode coordinates; `DisplayBackend` inverts on Dark Mode).
 pub fn render_shelf(
     buf: &mut GrayBuffer,
     books: &[BookEntry],
@@ -99,113 +125,87 @@ pub fn render_shelf(
     font: Option<&UiFont>,
 ) {
     buf.fill(255);
+    let w = buf.width as i32;
+    let h = buf.height as i32;
     let layout = compute_layout(buf.width, buf.height);
 
-    // --- Top minimalist header bar ---
-    draw_ui_text(buf, font, "INKWELL", MARGIN_X, 30, 32.0, 16, None);
+    // --- Top exposed structural bar (76px, 2px bottom border, 2px vertical hairlines) ---
+    let bar_h = HEADER_H - 2;
+    let text_y = (bar_h - 22) / 2;
 
-    let count_label = if books.len() == 1 {
-        "1 book".to_string()
-    } else {
-        format!("{} books", books.len())
-    };
-    let title_w = crate::draw::measure_ui_text(font, "INKWELL", 32.0);
-    fill_rounded_rect(
-        buf,
-        (MARGIN_X + title_w + 22) as f32,
-        30.0,
-        118.0,
-        34.0,
-        17.0,
-        240,
-    );
-    draw_ui_text_centered(
+    // Left cell: "01 / LIBRARY" + "07 VOLS"
+    draw_ui_text(buf, font, "01 / LIBRARY", MARGIN_X, text_y, 23.0, 0, None);
+    let vols_label = format!("{:02} VOLS", books.len());
+    draw_ui_text_right(
         buf,
         font,
-        &count_label,
-        MARGIN_X + title_w + 22 + 59,
-        37,
+        &vols_label,
+        layout.dark_btn.0 - 24,
+        text_y + 1,
         20.0,
-        75,
-        Some(108),
+        64,
+        None,
     );
 
-    // Dark Mode pill button
+    // Dark Mode cell (solid black when active, pure white when inactive)
     let (dx, dy, dw, dh) = layout.dark_btn;
     if dark_mode {
-        fill_rounded_rect(buf, dx as f32, dy as f32, dw as f32, dh as f32, 23.0, 24);
-        draw_ui_text_centered(buf, font, "Light", dx + dw / 2, dy + 11, 22.0, 255, None);
+        fill_rect(buf, dx, dy, dw, dh, 0);
+        draw_ui_text_centered(buf, font, "LIGHT", dx + dw / 2, text_y + 1, 21.0, 255, None);
     } else {
-        fill_rounded_rect(buf, dx as f32, dy as f32, dw as f32, dh as f32, 23.0, 246);
-        stroke_rounded_rect(
-            buf,
-            dx as f32,
-            dy as f32,
-            dw as f32,
-            dh as f32,
-            23.0,
-            1.5,
-            150,
-        );
-        draw_ui_text_centered(buf, font, "Dark", dx + dw / 2, dy + 11, 22.0, 24, None);
+        fill_rect(buf, dx, dy, dw, dh, 255);
+        draw_ui_text_centered(buf, font, "DARK", dx + dw / 2, text_y + 1, 21.0, 0, None);
     }
+    draw_vline(buf, dx, 0, bar_h, 2, 0);
 
-    // Settings / Aa pill button
+    // Settings / Aa cell
     let (sx, sy, sw, sh) = layout.settings_btn;
-    fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, 23.0, 246);
-    stroke_rounded_rect(
-        buf,
-        sx as f32,
-        sy as f32,
-        sw as f32,
-        sh as f32,
-        23.0,
-        1.5,
-        150,
-    );
-    draw_ui_text_centered(buf, font, "Aa", sx + sw / 2, sy + 10, 24.0, 20, None);
+    fill_rect(buf, sx, sy, sw, sh, 255);
+    draw_vline(buf, sx, 0, bar_h, 2, 0);
+    draw_ui_text_centered(buf, font, "Aa", sx + sw / 2, text_y, 23.0, 0, None);
 
-    draw_hline(buf, 0, HEADER_H - 1, buf.width as i32, 1, 210);
+    // 2px structural bottom hairline for top bar
+    draw_hline(buf, 0, HEADER_H - 2, w, 2, 0);
 
     // --- Empty state ---
     if books.is_empty() {
         draw_ui_text_centered(
             buf,
             font,
-            "No EPUB books found",
-            (buf.width / 2) as i32,
-            (buf.height / 2) as i32 - 30,
-            30.0,
-            70,
+            "NO EPUB VOLUMES FOUND",
+            w / 2,
+            h / 2 - 28,
+            26.0,
+            0,
             None,
         );
         draw_ui_text_centered(
             buf,
             font,
-            "Pass --library <DIR> or --book <PATH>",
-            (buf.width / 2) as i32,
-            (buf.height / 2) as i32 + 16,
-            22.0,
-            125,
+            "PASS --LIBRARY <DIR> OR --BOOK <PATH>",
+            w / 2,
+            h / 2 + 16,
+            19.0,
+            85,
             None,
         );
+        render_footer(buf, &layout, 0, 1, font);
         return;
     }
 
-    // --- 3-column cover grid ---
+    // --- 3-column 0.74 cover grid ---
     let total_pages = books.len().div_ceil(BOOKS_PER_PAGE).max(1);
     let page = state.page.min(total_pages - 1);
     let start = page * BOOKS_PER_PAGE;
     let end = (start + BOOKS_PER_PAGE).min(books.len());
 
     for (slot, book) in books[start..end].iter().enumerate() {
-        let (cx, cy, cw, _ch) = card_rect(&layout, slot);
+        let global_idx = start + slot;
+        let (cx, cy, cw, _cell_h) = card_rect(&layout, slot);
         let ch = layout.cover_h;
+        let author = normalize_author(&book.author);
 
-        // Subtle e-ink drop shadow
-        fill_rect(buf, cx + 4, cy + 5, cw, ch, 224);
-
-        // Cover art or minimalist typographic placeholder
+        // Cover art or Bauhaus typographic placeholder (0px corners, zero shadow)
         let drew_cover = book
             .cover_bytes
             .as_deref()
@@ -214,122 +214,105 @@ pub fn render_shelf(
 
         if !drew_cover {
             fill_rect(buf, cx, cy, cw, ch, 244);
-            stroke_rect(buf, cx + 12, cy + 12, cw - 24, ch - 24, 1, 185);
-            let lines = wrap_ui_text(font, &book.title, 24.0, cw - 44, 4);
-            let mut ty = cy + ch / 2 - ((lines.len() as i32) * 30) / 2 - 12;
+            stroke_rect(buf, cx + 14, cy + 14, cw - 28, ch - 28, 2, 0);
+            let lines = wrap_ui_text(font, &book.title, 23.0, cw - 48, 4);
+            let mut ty = cy + ch / 2 - ((lines.len() as i32) * 29) / 2 - 10;
             for line in &lines {
-                draw_ui_text_centered(buf, font, line, cx + cw / 2, ty, 24.0, 28, Some(cw - 40));
-                ty += 30;
+                draw_ui_text_centered(buf, font, line, cx + cw / 2, ty, 23.0, 0, Some(cw - 44));
+                ty += 29;
             }
-            draw_hline(buf, cx + cw / 2 - 28, ty + 10, 56, 1, 140);
+            draw_hline(buf, cx + cw / 2 - 32, ty + 10, 64, 2, 0);
             draw_ui_text_centered(
                 buf,
                 font,
-                &book.author,
+                &author,
                 cx + cw / 2,
                 ty + 24,
                 18.0,
-                95,
-                Some(cw - 40),
+                55,
+                Some(cw - 44),
             );
         }
 
-        // Crisp 1px cover frame
-        stroke_rect(buf, cx, cy, cw, ch, 1, 130);
+        // Sharp 2px solid black outer frame around cover
+        stroke_rect(buf, cx, cy, cw, ch, 2, 0);
 
-        // Metadata below cover
-        let mut meta_y = cy + ch + 12;
-
-        if let Some(series) = &book.series {
-            let badge = match book.series_index {
-                Some(idx) if (idx - idx.round()).abs() < 0.01 => {
-                    format!("{} #{}", series, idx.round() as i32)
-                }
-                Some(idx) => format!("{} #{:.1}", series, idx),
-                None => series.clone(),
-            };
-            let badge_w = (crate::draw::measure_ui_text(font, &badge, 17.0) + 18).min(cw);
-            fill_rounded_rect(buf, cx as f32, meta_y as f32, badge_w as f32, 24.0, 12.0, 236);
-            draw_ui_text(
-                buf,
-                font,
-                &badge,
-                cx + 9,
-                meta_y + 3,
-                17.0,
-                60,
-                Some(badge_w - 14),
-            );
-            meta_y += 30;
-        }
-
-        let title_lines = wrap_ui_text(font, &book.title, 22.0, cw, 2);
-        for line in &title_lines {
-            draw_ui_text(buf, font, line, cx, meta_y, 22.0, 18, Some(cw));
-            meta_y += 26;
-        }
-
-        draw_ui_text(
-            buf,
-            font,
-            &book.author,
-            cx,
-            meta_y + 2,
-            19.0,
-            100,
-            Some(cw),
-        );
-    }
-
-    // --- Pagination footer ---
-    if total_pages > 1 {
-        let footer_top = buf.height as i32 - FOOTER_H;
-        draw_hline(buf, MARGIN_X, footer_top, buf.width as i32 - 2 * MARGIN_X, 1, 220);
-
-        if page > 0 {
-            let (px, py, pw, ph) = layout.prev_btn;
-            fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, 23.0, 246);
-            stroke_rounded_rect(
-                buf,
-                px as f32,
-                py as f32,
-                pw as f32,
-                ph as f32,
-                23.0,
-                1.5,
-                150,
-            );
-            draw_ui_text_centered(buf, font, "< Prev", px + pw / 2, py + 11, 21.0, 24, None);
-        }
-
-        let page_str = format!("Page {} of {}", page + 1, total_pages);
+        // Solid-black index tag ("01", "02", ...) in top-left corner of the card
+        let tag_w = 46;
+        let tag_h = 32;
+        fill_rect(buf, cx, cy, tag_w, tag_h, 0);
+        let idx_str = format!("{:02}", global_idx + 1);
         draw_ui_text_centered(
             buf,
             font,
-            &page_str,
-            (buf.width / 2) as i32,
-            footer_top + 25,
-            21.0,
-            90,
+            &idx_str,
+            cx + tag_w / 2,
+            cy + 6,
+            18.0,
+            255,
             None,
         );
 
-        if page + 1 < total_pages {
-            let (nx, ny, nw, nh) = layout.next_btn;
-            fill_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, 23.0, 246);
-            stroke_rounded_rect(
-                buf,
-                nx as f32,
-                ny as f32,
-                nw as f32,
-                nh as f32,
-                23.0,
-                1.5,
-                150,
-            );
-            draw_ui_text_centered(buf, font, "Next >", nx + nw / 2, ny + 11, 21.0, 24, None);
+        // Metadata below cover: 2-line title + normalized author + 3px progress rule
+        let title_y = cy + ch + 12;
+        let title_lines = wrap_ui_text(font, &book.title, 21.0, cw, 2);
+        let mut ty = title_y;
+        for line in &title_lines {
+            draw_ui_text(buf, font, line, cx, ty, 21.0, 0, Some(cw));
+            ty += 26;
+        }
+
+        let author_y = title_y + 56;
+        draw_ui_text(buf, font, &author, cx, author_y, 18.0, 75, Some(cw));
+
+        // 3px progress rule at the bottom of the card metadata
+        let rule_y = cy + ch + 96;
+        fill_rect(buf, cx, rule_y, cw, 3, 204);
+        let progress_frac = if book.last_chapter > 0 || book.last_page > 0 {
+            (((book.last_chapter * 10 + book.last_page) as f32) / 100.0).clamp(0.08, 1.0)
+        } else {
+            0.0
+        };
+        if progress_frac > 0.0 {
+            let filled_w = ((cw as f32) * progress_frac).round() as i32;
+            fill_rect(buf, cx, rule_y, filled_w.max(8).min(cw), 3, 0);
         }
     }
+
+    // --- Bottom exposed structural rail (72px, 2px top border) ---
+    render_footer(buf, &layout, page, total_pages, font);
+}
+
+fn render_footer(
+    buf: &mut GrayBuffer,
+    layout: &ShelfLayout,
+    page: usize,
+    total_pages: usize,
+    font: Option<&UiFont>,
+) {
+    let w = buf.width as i32;
+    let h = buf.height as i32;
+    let footer_top = h - FOOTER_H;
+    let cell_h = FOOTER_H - 2;
+    let text_y = footer_top + 2 + (cell_h - 20) / 2;
+
+    fill_rect(buf, 0, footer_top, w, FOOTER_H, 255);
+    draw_hline(buf, 0, footer_top, w, 2, 0);
+
+    let page_str = format!("PAGE {:02} / {:02}", page + 1, total_pages);
+    draw_ui_text(buf, font, &page_str, MARGIN_X, text_y, 20.0, 0, None);
+
+    // [ < PREV ] cell
+    let (px, py, pw, ph) = layout.prev_btn;
+    draw_vline(buf, px, py, ph, 2, 0);
+    let prev_ink = if page > 0 { 0 } else { 170 };
+    draw_ui_text_centered(buf, font, "< PREV", px + pw / 2, text_y, 20.0, prev_ink, None);
+
+    // [ NEXT > ] cell
+    let (nx, ny, nw, nh) = layout.next_btn;
+    draw_vline(buf, nx, ny, nh, 2, 0);
+    let next_ink = if page + 1 < total_pages { 0 } else { 170 };
+    draw_ui_text_centered(buf, font, "NEXT >", nx + nw / 2, text_y, 20.0, next_ink, None);
 }
 
 /// Hit-test a tap at `(x, y)` on the Library Shelf view.
@@ -373,4 +356,22 @@ pub fn hit_test(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_last_first_author_names() {
+        assert_eq!(
+            normalize_author("Ruocchio, Christopher"),
+            "Christopher Ruocchio"
+        );
+        assert_eq!(
+            normalize_author("Christopher Ruocchio"),
+            "Christopher Ruocchio"
+        );
+        assert_eq!(normalize_author("  Tolkien, J.R.R. "), "J.R.R. Tolkien");
+    }
 }

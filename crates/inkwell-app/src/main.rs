@@ -16,7 +16,7 @@ use inkwell_ui::reader_hud::{
     hit_test as hud_hit_test, render_reader_hud, HudAction, ReaderHudState,
 };
 use inkwell_ui::settings_sheet::{
-    hit_test as settings_hit_test, render_settings_sheet, SettingsAction,
+    hit_test as settings_hit_test, render_settings_sheet, SettingsAction, SettingsTab,
 };
 use inkwell_ui::shelf::{
     hit_test as shelf_hit_test, render_shelf, ShelfAction, ShelfState, BOOKS_PER_PAGE,
@@ -68,6 +68,10 @@ struct Cli {
     #[arg(long)]
     show_settings: bool,
 
+    /// Active settings tab (`type` or `display`) for headless --render-png mode.
+    #[arg(long, default_value = "type")]
+    settings_tab: String,
+
     /// Render the Library Shelf view in headless --render-png mode.
     #[arg(long)]
     show_shelf: bool,
@@ -101,6 +105,7 @@ struct AppState {
     settings: ReaderSettings,
     hud_visible: bool,
     settings_open: bool,
+    settings_tab: SettingsTab,
     sleeping: bool,
     fictionary_db: Option<FictionaryDb>,
     active_fictionary: Option<FictionaryEntry>,
@@ -337,7 +342,7 @@ impl AppState {
         }
 
         if self.settings_open {
-            render_settings_sheet(buf, &self.settings, self.ui_font.as_ref());
+            render_settings_sheet(buf, &self.settings, self.settings_tab, self.ui_font.as_ref());
         }
     }
 
@@ -467,7 +472,9 @@ impl AppState {
     fn handle_tap(&mut self, x: u32, y: u32, hw: &mut SimulatorHardware) -> bool {
         // 1. Settings bottom sheet takes priority
         if self.settings_open {
-            if let Some(action) = settings_hit_test(self.width, self.height, x, y) {
+            if let Some(action) =
+                settings_hit_test(self.width, self.height, self.settings_tab, x, y)
+            {
                 self.apply_settings_action(action, hw);
                 return true;
             }
@@ -587,6 +594,9 @@ impl AppState {
 
     fn apply_settings_action(&mut self, action: SettingsAction, hw: &mut SimulatorHardware) {
         match action {
+            SettingsAction::SwitchTab(tab) => {
+                self.settings_tab = tab;
+            }
             SettingsAction::PrevFont => self.cycle_font(-1),
             SettingsAction::NextFont => self.cycle_font(1),
             SettingsAction::DecreaseFontSize => {
@@ -714,6 +724,21 @@ fn scan_library(dir: &Path) -> Vec<BookEntry> {
             }
         }
     }
+
+    // Sort cleanly by (series, series_index, title)
+    books.sort_by(|a, b| {
+        let sa = a.series.as_deref().unwrap_or("").to_ascii_lowercase();
+        let sb = b.series.as_deref().unwrap_or("").to_ascii_lowercase();
+        sa.cmp(&sb)
+            .then_with(|| {
+                a.series_index
+                    .unwrap_or(f32::MAX)
+                    .partial_cmp(&b.series_index.unwrap_or(f32::MAX))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+    });
+
     books
 }
 
@@ -789,6 +814,11 @@ fn main() -> Result<()> {
     let mut settings = ReaderSettings::default();
     settings.dark_mode = cli.dark;
 
+    let settings_tab = match cli.settings_tab.trim().to_ascii_lowercase().as_str() {
+        "display" => SettingsTab::Display,
+        _ => SettingsTab::Type,
+    };
+
     let mut app = AppState {
         width: DEFAULT_WIDTH,
         height: DEFAULT_HEIGHT,
@@ -803,6 +833,7 @@ fn main() -> Result<()> {
         settings,
         hud_visible: false,
         settings_open: cli.show_settings,
+        settings_tab,
         sleeping: cli.sleep_cover,
         fictionary_db,
         active_fictionary: None,

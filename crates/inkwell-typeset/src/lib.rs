@@ -193,13 +193,19 @@ pub fn paginate_chapter(
                 let para_font_px = (base_font_px * style.font_size_em.max(0.6)).min(80.0);
                 let para_line_h = para_font_px * settings.line_height.max(1.0);
                 let use_justify = settings.justify && style.align == TextAlign::Justify;
+                let allow_hyphenate = settings.hyphenate
+                    && matches!(style.align, TextAlign::Justify | TextAlign::Left);
 
                 let laid_out = layout_text_block(
                     spans,
                     style,
                     fonts,
                     settings,
-                    hyphenator.as_ref(),
+                    if allow_hyphenate {
+                        hyphenator.as_ref()
+                    } else {
+                        None
+                    },
                     content_x,
                     content_w,
                     use_justify,
@@ -359,6 +365,15 @@ fn layout_text_block(
     let block_w = (content_w - left_margin - right_margin).max(80.0);
     let first_indent = (style.text_indent_em * block_font_px).clamp(0.0, block_w * 0.35);
 
+    // Strict publishing typography: never hyphenate centered or right-aligned text.
+    let active_hyphenator = if settings.hyphenate
+        && matches!(style.align, TextAlign::Justify | TextAlign::Left)
+    {
+        hyphenator
+    } else {
+        None
+    };
+
     let mut fragments: Vec<ShapedBoxFragment> = Vec::new();
     let mut items: Vec<KpItem> = Vec::new();
 
@@ -444,8 +459,8 @@ fn layout_text_block(
                         (word_text, span_font_px)
                     };
 
-                    // Hyphenate word if enabled
-                    let breaks = hyphenator
+                    // Hyphenate word if enabled for this alignment
+                    let breaks = active_hyphenator
                         .map(|h| h.break_indices(&effective_word))
                         .unwrap_or_default();
 

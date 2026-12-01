@@ -35,9 +35,13 @@ impl UiFont {
     /// Best-effort discovery of a clean sans-serif UI font from a user directory or OS fonts.
     pub fn discover(fonts_dir: Option<&Path>) -> Option<Self> {
         let preferred_names = [
-            "Inter-Regular.ttf",
+            "SpaceGrotesk-Medium.ttf",
+            "SpaceGrotesk-Regular.ttf",
+            "IBMPlexSans-Medium.ttf",
             "IBMPlexSans-Regular.ttf",
             "IBM Plex Sans Regular.ttf",
+            "Inter-Medium.ttf",
+            "Inter-Regular.ttf",
             "AtkinsonHyperlegible-Regular.ttf",
             "DejaVuSans.ttf",
             "SegoeUI.ttf",
@@ -154,6 +158,102 @@ pub fn stroke_rect(
 /// Draw a horizontal divider line.
 pub fn draw_hline(buf: &mut GrayBuffer, x: i32, y: i32, w: i32, thickness: i32, gray: u8) {
     fill_rect(buf, x, y, w, thickness.max(1), gray);
+}
+
+/// Draw a vertical divider line.
+pub fn draw_vline(buf: &mut GrayBuffer, x: i32, y: i32, h: i32, thickness: i32, gray: u8) {
+    fill_rect(buf, x, y, thickness.max(1), h, gray);
+}
+
+/// Draw an antialiased straight line segment with square/butt caps via `tiny-skia`.
+pub fn draw_line(
+    buf: &mut GrayBuffer,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    stroke_width: f32,
+    gray: u8,
+) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    pb.line_to(x1, y1);
+    let Some(path) = pb.finish() else {
+        return;
+    };
+    let bounds = path.bounds();
+    let pad = stroke_width.ceil() + 2.0;
+    let ox = (bounds.left() - pad).floor() as i32;
+    let oy = (bounds.top() - pad).floor() as i32;
+    let rw = ((bounds.right() + pad).ceil() as i32 - ox).max(1);
+    let rh = ((bounds.bottom() + pad).ceil() as i32 - oy).max(1);
+
+    let Some(mut pixmap) = Pixmap::new(rw as u32, rh as u32) else {
+        return;
+    };
+
+    let mut paint = Paint::default();
+    paint.set_color(Color::from_rgba8(gray, gray, gray, 255));
+    paint.anti_alias = true;
+
+    let stroke = Stroke {
+        width: stroke_width,
+        line_cap: LineCap::Square,
+        line_join: LineJoin::Miter,
+        ..Stroke::default()
+    };
+    let transform = Transform::from_translate(-(ox as f32), -(oy as f32));
+    pixmap.stroke_path(&path, &paint, &stroke, transform, None);
+
+    let data = pixmap.data();
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
+    for ly in 0..ph {
+        let gy = oy + ly;
+        if gy < 0 || gy >= buf.height as i32 {
+            continue;
+        }
+        let row_off = (ly as usize) * (pw as usize) * 4;
+        for lx in 0..pw {
+            let gx = ox + lx;
+            if gx < 0 || gx >= buf.width as i32 {
+                continue;
+            }
+            let alpha = data[row_off + (lx as usize) * 4 + 3];
+            if alpha > 0 {
+                buf.blend_pixel(gx as u32, gy as u32, gray, alpha);
+            }
+        }
+    }
+}
+
+/// Draw a crisp Bauhaus vector `×` icon centered at `(cx, cy)` using two diagonal strokes.
+pub fn draw_bauhaus_close_icon(
+    buf: &mut GrayBuffer,
+    cx: f32,
+    cy: f32,
+    half_size: f32,
+    stroke_width: f32,
+    gray: u8,
+) {
+    draw_line(
+        buf,
+        cx - half_size,
+        cy - half_size,
+        cx + half_size,
+        cy + half_size,
+        stroke_width,
+        gray,
+    );
+    draw_line(
+        buf,
+        cx + half_size,
+        cy - half_size,
+        cx - half_size,
+        cy + half_size,
+        stroke_width,
+        gray,
+    );
 }
 
 /// Build a rounded rectangle `tiny_skia::Path`.
@@ -408,6 +508,61 @@ pub fn draw_toggle(buf: &mut GrayBuffer, x: i32, y: i32, w: i32, h: i32, on: boo
     }
 }
 
+/// Draw a Brutalist × Bauhaus 0px rectangular slider bar:
+/// crisp white track with 2px black border, solid black fill bar, and vertical solid black cursor bar.
+pub fn draw_bauhaus_slider(
+    buf: &mut GrayBuffer,
+    x: i32,
+    cy: i32,
+    w: i32,
+    track_h: i32,
+    value: u8,
+    max_value: u8,
+) {
+    let max_v = max_value.max(1);
+    let frac = (value.min(max_v) as f32) / (max_v as f32);
+    let th = track_h.max(8);
+    let ty = cy - th / 2;
+
+    // 0px sharp track: white fill + 2px solid black border
+    fill_rect(buf, x, ty, w, th, 255);
+    stroke_rect(buf, x, ty, w, th, 2, 0);
+
+    // Solid black fill bar
+    let fill_w = ((w as f32) * frac).round() as i32;
+    if fill_w > 0 {
+        fill_rect(buf, x, ty, fill_w.min(w), th, 0);
+    }
+
+    // Crisp vertical solid black cursor bar extending above and below the track
+    let cursor_w = 8;
+    let cursor_h = th + 16;
+    let cursor_x = (x + fill_w - cursor_w / 2).clamp(x, x + w - cursor_w);
+    let cursor_y = cy - cursor_h / 2;
+    fill_rect(buf, cursor_x, cursor_y, cursor_w, cursor_h, 0);
+}
+
+/// Draw a Brutalist × Bauhaus 0px solid-inverted block toggle (`ON` = solid black, `OFF` = 2px black border).
+pub fn draw_bauhaus_toggle(
+    buf: &mut GrayBuffer,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    on: bool,
+    font: Option<&UiFont>,
+) {
+    let text_y = y + (h - 20) / 2;
+    if on {
+        fill_rect(buf, x, y, w, h, 0);
+        draw_ui_text_centered(buf, font, "ON", x + w / 2, text_y, 20.0, 255, Some(w - 12));
+    } else {
+        fill_rect(buf, x, y, w, h, 255);
+        stroke_rect(buf, x, y, w, h, 2, 0);
+        draw_ui_text_centered(buf, font, "OFF", x + w / 2, text_y, 20.0, 0, Some(w - 12));
+    }
+}
+
 /// Decode an image (JPEG/PNG/WEBP/GIF) and aspect-fill (center-crop) it into `(x, y, w, h)`.
 /// Returns `true` if decoded and drawn successfully.
 pub fn draw_cover_image(
@@ -460,6 +615,13 @@ pub fn draw_cover_image(
             let luma = resized.get_pixel(px as u32, py as u32).0[0];
             buf.set_pixel(dx as u32, dy as u32, luma);
         }
+    }
+    let dx0 = x.max(0) as u32;
+    let dy0 = y.max(0) as u32;
+    let dx1 = (x + w).max(0) as u32;
+    let dy1 = (y + h).max(0) as u32;
+    if dx1 > dx0 && dy1 > dy0 {
+        buf.dither_4bit_rect(dx0, dy0, dx1 - dx0, dy1 - dy0);
     }
     true
 }

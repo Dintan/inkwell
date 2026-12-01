@@ -112,6 +112,9 @@ impl CssDecl {
 pub struct CssStyleSheet {
     /// Rules keyed by normalized simple selector: `"p"`, `"h1"`, `".se-open"`, `"p.se-leadin"`, etc.
     pub rules: HashMap<String, CssDecl>,
+    /// Ancestor-scoped descendant/child rules keyed by `(ancestor_class_lower, target_simple_selector)`,
+    /// e.g. `.se-dedication p` -> `("se-dedication", "p")`.
+    pub ancestor_rules: HashMap<(String, String), CssDecl>,
     pub font_faces: Vec<FontFaceDecl>,
 }
 
@@ -128,7 +131,11 @@ impl CssStyleSheet {
             // Collect tokens until `{` or `;`
             while let Ok(tok) = parser.next_including_whitespace() {
                 match tok {
-                    Token::AtKeyword(ref kw) if selector_tokens.is_empty() && is_at_rule.is_none() => {
+                    Token::AtKeyword(ref kw)
+                        if selector_tokens.iter().all(|s: &String| s.trim().is_empty())
+                            && is_at_rule.is_none() =>
+                    {
+                        selector_tokens.clear();
                         is_at_rule = Some(kw.as_ref().to_ascii_lowercase());
                     }
                     Token::CurlyBracketBlock => {
@@ -147,6 +154,11 @@ impl CssStyleSheet {
                                 for raw_sel in sel_str.split(',') {
                                     if let Some(key) = normalize_selector(raw_sel) {
                                         self.rules.entry(key).or_default().merge_from(&decl);
+                                    } else if let Some(anc_key) = parse_ancestor_selector(raw_sel) {
+                                        self.ancestor_rules
+                                            .entry(anc_key)
+                                            .or_default()
+                                            .merge_from(&decl);
                                     }
                                 }
                             }
@@ -174,6 +186,18 @@ impl CssStyleSheet {
 
     /// Resolve matching rules for an element tag, its CSS classes, and optional inline style.
     pub fn resolve(&self, tag: &str, classes: &[&str], inline_style: Option<&str>) -> CssDecl {
+        self.resolve_with_ancestors(tag, classes, &[], inline_style)
+    }
+
+    /// Resolve matching rules for an element tag, its CSS classes, active ancestor classes,
+    /// and optional inline style.
+    pub fn resolve_with_ancestors(
+        &self,
+        tag: &str,
+        classes: &[&str],
+        ancestor_classes: &[String],
+        inline_style: Option<&str>,
+    ) -> CssDecl {
         let mut out = CssDecl::default();
         let tag_lower = tag.to_ascii_lowercase();
 
@@ -182,7 +206,14 @@ impl CssStyleSheet {
             out.merge_from(decl);
         }
 
-        // 2. Class rules (`.class`)
+        // 2. Ancestor-class + tag rules (e.g. `.se-dedication p`)
+        for anc in ancestor_classes {
+            if let Some(decl) = self.ancestor_rules.get(&(anc.clone(), tag_lower.clone())) {
+                out.merge_from(decl);
+            }
+        }
+
+        // 3. Class rules (`.class`)
         for cls in classes {
             let key = format!(".{}", cls.to_ascii_lowercase());
             if let Some(decl) = self.rules.get(&key) {
@@ -190,7 +221,7 @@ impl CssStyleSheet {
             }
         }
 
-        // 3. Tag + class rules (`tag.class`)
+        // 4. Tag + class rules (`tag.class`)
         for cls in classes {
             let key = format!("{}.{}", tag_lower, cls.to_ascii_lowercase());
             if let Some(decl) = self.rules.get(&key) {
@@ -198,7 +229,22 @@ impl CssStyleSheet {
             }
         }
 
-        // 4. Inline style (highest specificity)
+        // 5. Ancestor-class + class / tag.class rules (e.g. `.se-dedication p.first`)
+        for anc in ancestor_classes {
+            for cls in classes {
+                let cls_lower = cls.to_ascii_lowercase();
+                let cls_key = format!(".{}", cls_lower);
+                if let Some(decl) = self.ancestor_rules.get(&(anc.clone(), cls_key)) {
+                    out.merge_from(decl);
+                }
+                let tag_cls_key = format!("{}.{}", tag_lower, cls_lower);
+                if let Some(decl) = self.ancestor_rules.get(&(anc.clone(), tag_cls_key)) {
+                    out.merge_from(decl);
+                }
+            }
+        }
+
+        // 6. Inline style (highest specificity)
         if let Some(inline) = inline_style {
             let inline_decl = parse_inline_style(inline);
             out.merge_from(&inline_decl);
@@ -215,25 +261,48 @@ pub fn parse_inline_style(style_str: &str) -> CssDecl {
     parse_declaration_block(&mut parser)
 }
 
-/// Normalize a CSS selector to its rightmost simple selector (`tag`, `.class`, or `tag.class`).
-/// Strips pseudo-classes like `:first-child` or `::first-line` if present.
+/// Normalize a simple CSS selector (`tag`, `.class`, or `tag.class`).
+/// Returns `None` for combinator selectors (` `, `>`, `+`, `~`), pseudo-selectors (`:`),
+/// attribute selectors, universal selectors, or ID selectors so they never pollute global
+/// tag rules like `"p"`.
 fn normalize_selector(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // Take the rightmost combinator segment (e.g. `div.chapter p.se-open` -> `p.se-open`)
-    let tail = trimmed
-        .split(|c: char| c.is_whitespace() || c == '>' || c == '+' || c == '~')
-        .filter(|s| !s.is_empty())
-        .next_back()?;
-
-    // Strip pseudo-elements / pseudo-classes
-    let base = tail.split(':').next().unwrap_or(tail).trim();
-    if base.is_empty() || base.starts_with('#') {
+    if trimmed.chars().any(|c| {
+        c.is_whitespace() || matches!(c, '>' | '+' | '~' | ':' | '[' | ']' | '*' | '#')
+    }) {
         return None;
     }
-    Some(base.to_ascii_lowercase())
+    Some(trimmed.to_ascii_lowercase())
+}
+
+/// Parse a 2-part ancestor-class descendant/child selector such as `.se-dedication p`
+/// or `div.cp-wrap > p` into `(ancestor_class_lower, target_simple_selector)`.
+/// Rejects sibling combinators (`+`, `~`) and pseudo-selectors (`:`).
+fn parse_ancestor_selector(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| matches!(c, '+' | '~' | ':' | '[' | ']' | '*' | '#'))
+    {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed
+        .split(|c: char| c.is_whitespace() || c == '>')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() != 2 {
+        return None;
+    }
+    let (_, anc_class) = parts[0].split_once('.')?;
+    if anc_class.is_empty() || anc_class.contains('.') {
+        return None;
+    }
+    let target = normalize_selector(parts[1])?;
+    Some((anc_class.to_ascii_lowercase(), target))
 }
 
 fn parse_font_face_block(parser: &mut Parser<'_, '_>) -> Option<FontFaceDecl> {

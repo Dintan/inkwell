@@ -88,7 +88,53 @@ impl GrayBuffer {
     /// Quantize to 16 e-ink grayscale levels (0, 17, 34, ..., 255).
     pub fn quantize_4bit(&mut self) {
         for p in &mut self.pixels {
-            *p = (*p >> 4) * 17;
+            *p = ((*p as u16 + 8).min(255) as u8 >> 4) * 17;
+        }
+    }
+
+    /// Floyd-Steinberg 16-level (4-bit) error-diffusion dithering over a rectangular region.
+    /// Eliminates posterization/banding on painted book covers and illustrations on 16-shade e-ink!
+    pub fn dither_4bit_rect(&mut self, rx: u32, ry: u32, rw: u32, rh: u32) {
+        let x0 = rx.min(self.width) as usize;
+        let y0 = ry.min(self.height) as usize;
+        let x1 = (rx.saturating_add(rw)).min(self.width) as usize;
+        let y1 = (ry.saturating_add(rh)).min(self.height) as usize;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let w = x1 - x0;
+        let h = y1 - y0;
+        let stride = self.width as usize;
+        let mut work = vec![0.0f32; w * h];
+        for yy in 0..h {
+            let row_off = (y0 + yy) * stride + x0;
+            for xx in 0..w {
+                work[yy * w + xx] = self.pixels[row_off + xx] as f32;
+            }
+        }
+        for yy in 0..h {
+            for xx in 0..w {
+                let idx = yy * w + xx;
+                let old = work[idx].clamp(0.0, 255.0);
+                let level = (old / 17.0).round().clamp(0.0, 15.0);
+                let new_val = level * 17.0;
+                let err = old - new_val;
+                self.pixels[(y0 + yy) * stride + (x0 + xx)] = new_val as u8;
+
+                if xx + 1 < w {
+                    work[idx + 1] += err * (7.0 / 16.0);
+                }
+                if yy + 1 < h {
+                    let next_row = (yy + 1) * w;
+                    if xx > 0 {
+                        work[next_row + xx - 1] += err * (3.0 / 16.0);
+                    }
+                    work[next_row + xx] += err * (5.0 / 16.0);
+                    if xx + 1 < w {
+                        work[next_row + xx + 1] += err * (1.0 / 16.0);
+                    }
+                }
+            }
         }
     }
 }

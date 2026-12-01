@@ -9,5 +9,5 @@ pub mod shelf;
 pub use draw::UiFont;
 pub use fictionary::{FictionaryDb, FictionaryEntry};
 pub use reader_hud::{HudAction, ReaderHudState};
-pub use settings_sheet::{MarginPreset, SettingsAction};
+pub use settings_sheet::{MarginPreset, SettingsAction, SettingsTab};
 pub use shelf::{ShelfAction, ShelfState};

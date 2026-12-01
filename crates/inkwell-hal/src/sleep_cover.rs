@@ -26,6 +26,7 @@ pub fn render_cover_fullscreen(cover_bytes: &[u8], buf: &mut GrayBuffer) -> Resu
     let src = gray.as_raw();
     let copy_len = expected_len.min(src.len());
     buf.pixels[..copy_len].copy_from_slice(&src[..copy_len]);
+    buf.dither_4bit_rect(0, 0, buf.width, buf.height);
     Ok(())
 }
 

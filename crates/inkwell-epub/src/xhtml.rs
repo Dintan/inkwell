@@ -39,9 +39,26 @@ pub fn parse_xhtml_blocks(
     // Find `<body>` if present, otherwise walk from document root
     let body = find_element(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
 
+    let mut ancestor_classes: Vec<String> = Vec::new();
+    if let NodeData::Element { ref attrs, .. } = body.data {
+        let attrs_ref = attrs.borrow();
+        if let Some(cls_str) = get_attr(&attrs_ref, "class") {
+            for c in cls_str.split_whitespace() {
+                ancestor_classes.push(c.to_ascii_lowercase());
+            }
+        }
+    }
+
     let mut blocks = Vec::new();
     let default_block_style = BlockStyle::default();
-    walk_blocks(&body, &local_css, &default_block_style, load_image, &mut blocks);
+    walk_blocks(
+        &body,
+        &local_css,
+        &default_block_style,
+        &mut ancestor_classes,
+        load_image,
+        &mut blocks,
+    );
 
     (title_text, blocks)
 }
@@ -112,6 +129,7 @@ fn walk_blocks(
     node: &Handle,
     css: &CssStyleSheet,
     inherited: &BlockStyle,
+    ancestor_classes: &mut Vec<String>,
     load_image: ImageLoader<'_>,
     blocks: &mut Vec<Block>,
 ) {
@@ -132,7 +150,12 @@ fn walk_blocks(
                 let classes: Vec<&str> = class_str.split_whitespace().collect();
                 let inline_style = get_attr(&attrs_ref, "style");
 
-                let decl = css.resolve(&tag, &classes, inline_style.as_deref());
+                let decl = css.resolve_with_ancestors(
+                    &tag,
+                    &classes,
+                    ancestor_classes,
+                    inline_style.as_deref(),
+                );
 
                 match tag.as_str() {
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
@@ -211,6 +234,13 @@ fn walk_blocks(
                                     symbol: trimmed.to_string(),
                                 });
                             } else {
+                                // Clean `h1 + p, .scene-break + p { text-indent: 0 }` behavior
+                                if matches!(
+                                    blocks.last(),
+                                    Some(Block::Heading { .. } | Block::SceneBreak { .. })
+                                ) {
+                                    style.text_indent_em = 0.0;
+                                }
                                 blocks.push(Block::Paragraph { style, spans });
                             }
                         }
@@ -229,7 +259,19 @@ fn walk_blocks(
                         // If container has direct text/inline content without block children,
                         // emit it as a paragraph.
                         if has_block_children(child) {
-                            walk_blocks(child, css, &child_style, load_image, blocks);
+                            let saved_len = ancestor_classes.len();
+                            for c in &classes {
+                                ancestor_classes.push(c.to_ascii_lowercase());
+                            }
+                            walk_blocks(
+                                child,
+                                css,
+                                &child_style,
+                                ancestor_classes,
+                                load_image,
+                                blocks,
+                            );
+                            ancestor_classes.truncate(saved_len);
                         } else {
                             // Check for lone image
                             if let Some((src, alt)) = find_sole_image(child) {
@@ -241,6 +283,12 @@ fn walk_blocks(
                             let base_inline = inline_from_block(&child_style, &decl, false);
                             let spans = collect_spans(child, css, &base_inline);
                             if !spans.is_empty() {
+                                if matches!(
+                                    blocks.last(),
+                                    Some(Block::Heading { .. } | Block::SceneBreak { .. })
+                                ) {
+                                    child_style.text_indent_em = 0.0;
+                                }
                                 blocks.push(Block::Paragraph {
                                     style: child_style,
                                     spans,
@@ -250,7 +298,12 @@ fn walk_blocks(
                     }
                     _ => {
                         // Recurse into unknown wrapper tags
-                        walk_blocks(child, css, inherited, load_image, blocks);
+                        let saved_len = ancestor_classes.len();
+                        for c in &classes {
+                            ancestor_classes.push(c.to_ascii_lowercase());
+                        }
+                        walk_blocks(child, css, inherited, ancestor_classes, load_image, blocks);
+                        ancestor_classes.truncate(saved_len);
                     }
                 }
             }

@@ -1,8 +1,8 @@
-//! Auto-Switching SQLite FTS5 Fictionary Lookup and rounded bottom dictionary card.
+//! Auto-Switching SQLite FTS5 Fictionary Lookup and Brutalist × Bauhaus dictionary card.
 
 use crate::draw::{
-    draw_hline, draw_ui_text, draw_ui_text_centered, fill_rounded_rect, measure_ui_text,
-    stroke_rounded_rect, wrap_ui_text, UiFont,
+    draw_bauhaus_close_icon, draw_hline, draw_ui_text, draw_ui_text_centered, draw_vline,
+    fill_rect, measure_ui_text, stroke_rect, wrap_ui_text, UiFont,
 };
 use anyhow::{Context, Result};
 use inkwell_core::GrayBuffer;
@@ -198,7 +198,7 @@ fn build_fts_query(term: &str) -> String {
     format!("term:\"{safe}\"* OR \"{safe}\"")
 }
 
-/// Render a clean rounded Fictionary lookup card at the bottom of the screen.
+/// Render a crisp 0px Brutalist × Bauhaus Fictionary lookup card at the bottom of the screen.
 pub fn render_fictionary_card(
     buf: &mut GrayBuffer,
     entry: &FictionaryEntry,
@@ -209,89 +209,70 @@ pub fn render_fictionary_card(
     let card_x = CARD_MARGIN_X;
     let card_w = w - 2 * CARD_MARGIN_X;
     let card_y = h - CARD_MARGIN_BOTTOM - CARD_H;
+    let header_h = 58;
 
-    // Subtle shadow
-    fill_rounded_rect(
+    // 0px sharp card background + 2px solid black border (3px top accent bar)
+    fill_rect(buf, card_x, card_y, card_w, CARD_H, 255);
+    stroke_rect(buf, card_x, card_y, card_w, CARD_H, 2, 0);
+    draw_hline(buf, card_x, card_y, card_w, 3, 0);
+
+    // Header bottom 2px hairline
+    draw_hline(buf, card_x, card_y + header_h, card_w, 2, 0);
+
+    // Close cell in top-right (58x58 with crisp vector ×)
+    let close_x = card_x + card_w - header_h;
+    draw_vline(buf, close_x, card_y, header_h, 2, 0);
+    draw_bauhaus_close_icon(
         buf,
-        (card_x + 4) as f32,
-        (card_y + 5) as f32,
-        card_w as f32,
-        CARD_H as f32,
-        20.0,
-        210,
+        (close_x + header_h / 2) as f32,
+        (card_y + header_h / 2) as f32,
+        11.0,
+        2.4,
+        0,
     );
 
-    // Card background & crisp border
-    fill_rounded_rect(
-        buf,
-        card_x as f32,
-        card_y as f32,
-        card_w as f32,
-        CARD_H as f32,
-        20.0,
-        255,
-    );
-    stroke_rounded_rect(
-        buf,
-        card_x as f32,
-        card_y as f32,
-        card_w as f32,
-        CARD_H as f32,
-        20.0,
-        2.0,
-        32,
-    );
+    let inner_x = card_x + 24;
+    let inner_w = card_w - 48;
 
-    let inner_x = card_x + 28;
-    let inner_w = card_w - 56;
-
-    // Close button
-    let close_x = card_x + card_w - 60;
-    let close_y = card_y + 18;
-    fill_rounded_rect(buf, close_x as f32, close_y as f32, 38.0, 38.0, 19.0, 242);
-    stroke_rounded_rect(buf, close_x as f32, close_y as f32, 38.0, 38.0, 19.0, 1.5, 140);
-    draw_ui_text_centered(buf, font, "x", close_x + 19, close_y + 6, 22.0, 24, None);
-
-    // Optional series badge pill
-    let mut term_max_w = inner_w - 54;
+    // Optional solid-black inverted series tag
+    let mut term_max_w = close_x - inner_x - 16;
     if let Some(series) = &entry.series {
-        let badge_w = (measure_ui_text(font, series, 18.0) + 24).min(260);
+        let series_upper = series.to_uppercase();
+        let badge_w = (measure_ui_text(font, &series_upper, 17.0) + 24).min(260);
+        let badge_h = 30;
         let badge_x = close_x - 14 - badge_w;
-        let badge_y = card_y + 22;
-        fill_rounded_rect(buf, badge_x as f32, badge_y as f32, badge_w as f32, 30.0, 15.0, 236);
+        let badge_y = card_y + (header_h - badge_h) / 2;
+        fill_rect(buf, badge_x, badge_y, badge_w, badge_h, 0);
         draw_ui_text_centered(
             buf,
             font,
-            series,
+            &series_upper,
             badge_x + badge_w / 2,
-            badge_y + 5,
-            18.0,
-            55,
-            Some(badge_w - 16),
+            badge_y + 6,
+            17.0,
+            255,
+            Some(badge_w - 14),
         );
         term_max_w = (badge_x - inner_x - 16).max(80);
     }
 
-    // Term title
+    // Term title (uppercase)
     draw_ui_text(
         buf,
         font,
-        &entry.term,
+        &entry.term.to_uppercase(),
         inner_x,
-        card_y + 22,
-        26.0,
-        16,
+        card_y + 18,
+        23.0,
+        0,
         Some(term_max_w),
     );
 
-    // Divider
-    draw_hline(buf, inner_x, card_y + 68, inner_w, 1, 215);
-
     // Wrapped definition (up to 5 lines)
-    let lines = wrap_ui_text(font, &entry.definition, 22.0, inner_w, 5);
-    let mut ly = card_y + 86;
+    let lines = wrap_ui_text(font, &entry.definition, 21.0, inner_w, 5);
+    let mut ly = card_y + header_h + 20;
     for line in &lines {
-        draw_ui_text(buf, font, line, inner_x, ly, 22.0, 38, Some(inner_w));
+        draw_ui_text(buf, font, line, inner_x, ly, 21.0, 24, Some(inner_w));
         ly += 33;
     }
 }
@@ -310,10 +291,10 @@ pub fn hit_test_dismiss(width: u32, height: u32, x: u32, y: u32) -> bool {
     if ix < card_x || ix >= card_x + card_w || iy < card_y || iy >= card_y + CARD_H {
         return true;
     }
-    // Close button in top-right of card
-    let close_x = card_x + card_w - 68;
-    let close_y = card_y + 10;
-    ix >= close_x && iy <= close_y + 54
+    // Close cell in top-right of card
+    let header_h = 58;
+    let close_x = card_x + card_w - header_h;
+    ix >= close_x && iy <= card_y + header_h
 }
 
 #[cfg(test)]
