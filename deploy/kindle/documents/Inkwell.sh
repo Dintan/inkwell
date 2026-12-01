@@ -1,22 +1,39 @@
 #!/bin/sh
 # Name: Inkwell Reader
 # Author: Inkwell
-# Icon:
 # DontUseFBInk
 
 INKWELL_DIR="/mnt/us/extensions/inkwell"
-BIN="$INKWELL_DIR/bin/inkwell"
+SRC_BIN="$INKWELL_DIR/bin/inkwell"
+RUN_BIN="/var/tmp/inkwell"
+LOG="$INKWELL_DIR/inkwell.log"
 
-if [ ! -x "$BIN" ]; then
-    chmod +x "$BIN" 2>/dev/null || true
+mkdir -p "$INKWELL_DIR" /mnt/us/inkwell_books 2>/dev/null || true
+echo "=== Inkwell launch $(date) ===" >> "$LOG"
+
+if [ ! -f "$SRC_BIN" ]; then
+    echo "ERROR: Binary not found at $SRC_BIN" >> "$LOG"
+    exit 1
 fi
 
-# Pause stock Kindle UI framework so there are no framebuffer refresh conflicts
-stop framework 2>/dev/null || /etc/init.d/framework stop 2>/dev/null || true
-trap 'start framework 2>/dev/null || /etc/init.d/framework start 2>/dev/null || true' EXIT INT TERM
+# Modern Kindles mount /mnt/us with noexec; copy to /var/tmp (exec-enabled) before running
+cp -f "$SRC_BIN" "$RUN_BIN" >> "$LOG" 2>&1
+chmod 755 "$RUN_BIN" >> "$LOG" 2>&1
 
-"$BIN" \
-    --library /mnt/us/inkwell_books \
-    --fonts /mnt/us/fonts \
-    --state "$INKWELL_DIR/state.json" \
-    >> "$INKWELL_DIR/inkwell.log" 2>&1
+# Detach so stopping framework doesn't trigger Kindle's "Application Error" dialog
+(
+    sleep 1
+    stop framework >> "$LOG" 2>&1 || /etc/init.d/framework stop >> "$LOG" 2>&1 || true
+    sleep 1
+    export RUST_LOG=info
+    "$RUN_BIN" \
+        --library /mnt/us/inkwell_books \
+        --fonts /mnt/us/fonts \
+        --state "$INKWELL_DIR/state.json" \
+        >> "$LOG" 2>&1
+    RC=$?
+    echo "=== Inkwell exited rc=$RC ===" >> "$LOG"
+    start framework >> "$LOG" 2>&1 || /etc/init.d/framework start >> "$LOG" 2>&1 || true
+) </dev/null >/dev/null 2>&1 &
+
+exit 0
