@@ -44,6 +44,7 @@ impl Default for ReaderHudState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudAction {
     BackToLibrary,
+    OpenToc,
     ToggleDarkMode,
     ShowSleepCover,
     OpenSettings,
@@ -56,6 +57,7 @@ pub enum HudAction {
 #[derive(Debug, Clone, Copy)]
 struct HudLayout {
     back_btn: (i32, i32, i32, i32),
+    toc_btn: (i32, i32, i32, i32),
     dark_btn: (i32, i32, i32, i32),
     cover_btn: (i32, i32, i32, i32),
     aa_btn: (i32, i32, i32, i32),
@@ -73,13 +75,15 @@ fn compute_layout(width: u32, height: u32) -> HudLayout {
     let bar_h = TOP_BAR_H - 2;
 
     let back_btn = (0, 0, 184, bar_h);
-    let aa_w = 96;
-    let cover_w = 122;
-    let dark_w = 118;
+    let aa_w = 92;
+    let cover_w = 114;
+    let dark_w = 110;
+    let toc_w = 100;
 
     let aa_btn = (w - aa_w, 0, aa_w, bar_h);
     let cover_btn = (aa_btn.0 - cover_w, 0, cover_w, bar_h);
     let dark_btn = (cover_btn.0 - dark_w, 0, dark_w, bar_h);
+    let toc_btn = (dark_btn.0 - toc_w, 0, toc_w, bar_h);
 
     let bottom_top = h - BOTTOM_HUD_H;
     let nav_w = 152;
@@ -94,6 +98,7 @@ fn compute_layout(width: u32, height: u32) -> HudLayout {
 
     HudLayout {
         back_btn,
+        toc_btn,
         dark_btn,
         cover_btn,
         aa_btn,
@@ -191,7 +196,7 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
 
     // Center cell: book title
     let title_left = bx + bw + 16;
-    let title_right = layout.dark_btn.0 - 16;
+    let title_right = layout.toc_btn.0 - 16;
     let title_w = (title_right - title_left).max(40);
     draw_ui_text_centered(
         buf,
@@ -204,7 +209,8 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         Some(title_w),
     );
 
-    // Right cells: DARK | COVER | Aa
+    // Right cells: TOC | DARK | COVER | Aa
+    draw_bar_cell(buf, layout.toc_btn, "TOC", false, font);
     draw_bar_cell(
         buf,
         layout.dark_btn,
@@ -323,6 +329,9 @@ pub fn hit_test(
 
     if in_rect(layout.back_btn, ix, iy) {
         return Some(HudAction::BackToLibrary);
+    }
+    if in_rect(layout.toc_btn, ix, iy) {
+        return Some(HudAction::OpenToc);
     }
     if in_rect(layout.dark_btn, ix, iy) {
         return Some(HudAction::ToggleDarkMode);

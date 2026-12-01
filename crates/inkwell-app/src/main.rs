@@ -21,6 +21,10 @@ use inkwell_ui::settings_sheet::{
 use inkwell_ui::shelf::{
     hit_test as shelf_hit_test, render_shelf, ShelfAction, ShelfState, BOOKS_PER_PAGE,
 };
+use inkwell_ui::toc_sheet::{
+    hit_test as toc_hit_test, page_for_chapter, render_toc_sheet, TocAction, TocRow,
+    TOC_ROWS_PER_PAGE,
+};
 use inkwell_ui::UiFont;
 use log::{info, warn};
 use std::path::{Path, PathBuf};
@@ -75,6 +79,10 @@ struct Cli {
     /// Render the Library Shelf view in headless --render-png mode.
     #[arg(long)]
     show_shelf: bool,
+
+    /// Overlay the Table of Contents drawer in headless --render-png mode.
+    #[arg(long)]
+    show_toc: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +114,8 @@ struct AppState {
     hud_visible: bool,
     settings_open: bool,
     settings_tab: SettingsTab,
+    show_toc: bool,
+    toc_page: usize,
     sleeping: bool,
     fictionary_db: Option<FictionaryDb>,
     active_fictionary: Option<FictionaryEntry>,
@@ -163,8 +173,50 @@ impl AppState {
         self.screen = ActiveScreen::Reader;
         self.hud_visible = false;
         self.settings_open = false;
+        self.show_toc = false;
+        self.toc_page = 0;
         self.active_fictionary = None;
         Ok(())
+    }
+
+    fn toc_rows(&self) -> Vec<TocRow> {
+        let Some(book) = &self.active_book else {
+            return Vec::new();
+        };
+        if !book.epub.toc.is_empty() {
+            return book
+                .epub
+                .toc
+                .iter()
+                .map(|item| TocRow {
+                    label: item.label.clone(),
+                    chapter_index: item.chapter_index,
+                })
+                .collect();
+        }
+        let rows: Vec<TocRow> = book
+            .epub
+            .chapters
+            .iter()
+            .enumerate()
+            .filter(|(_, ch)| !ch.title.trim().is_empty())
+            .map(|(i, ch)| TocRow {
+                label: ch.title.clone(),
+                chapter_index: i,
+            })
+            .collect();
+        if !rows.is_empty() {
+            return rows;
+        }
+        book.epub
+            .chapters
+            .iter()
+            .enumerate()
+            .map(|(i, _)| TocRow {
+                label: format!("Chapter {}", i + 1),
+                chapter_index: i,
+            })
+            .collect()
     }
 
     fn repaginate_current_chapter(&mut self, keep_fraction: bool) {
@@ -341,6 +393,19 @@ impl AppState {
             render_fictionary_card(buf, entry, self.ui_font.as_ref());
         }
 
+        if self.show_toc {
+            if let Some(book) = &self.active_book {
+                let rows = self.toc_rows();
+                render_toc_sheet(
+                    buf,
+                    self.ui_font.as_ref(),
+                    &rows,
+                    book.chapter_index,
+                    self.toc_page,
+                );
+            }
+        }
+
         if self.settings_open {
             render_settings_sheet(buf, &self.settings, self.settings_tab, self.ui_font.as_ref());
         }
@@ -378,6 +443,7 @@ impl AppState {
                     InputEvent::ToggleSleepCover => {
                         self.sleeping = true;
                         self.settings_open = false;
+                        self.show_toc = false;
                         self.hud_visible = false;
                         hw.enter_sleep();
                         dirty = true;
@@ -395,7 +461,9 @@ impl AppState {
                         dirty = true;
                     }
                     InputEvent::ToggleMenu => {
-                        if self.settings_open {
+                        if self.show_toc {
+                            self.show_toc = false;
+                        } else if self.settings_open {
                             self.settings_open = false;
                         } else if self.screen == ActiveScreen::Reader {
                             self.hud_visible = !self.hud_visible;
@@ -405,7 +473,14 @@ impl AppState {
                         dirty = true;
                     }
                     InputEvent::NextPage | InputEvent::SwipeLeft => {
-                        if self.screen == ActiveScreen::Reader && !self.settings_open {
+                        if self.show_toc {
+                            let total_pages =
+                                self.toc_rows().len().div_ceil(TOC_ROWS_PER_PAGE).max(1);
+                            if self.toc_page + 1 < total_pages {
+                                self.toc_page += 1;
+                                dirty = true;
+                            }
+                        } else if self.screen == ActiveScreen::Reader && !self.settings_open {
                             self.hud_visible = false;
                             self.active_fictionary = None;
                             self.next_page();
@@ -419,7 +494,12 @@ impl AppState {
                         }
                     }
                     InputEvent::PrevPage | InputEvent::SwipeRight => {
-                        if self.screen == ActiveScreen::Reader && !self.settings_open {
+                        if self.show_toc {
+                            if self.toc_page > 0 {
+                                self.toc_page -= 1;
+                                dirty = true;
+                            }
+                        } else if self.screen == ActiveScreen::Reader && !self.settings_open {
                             self.hud_visible = false;
                             self.active_fictionary = None;
                             self.prev_page();
@@ -432,7 +512,10 @@ impl AppState {
                         }
                     }
                     InputEvent::LongPress { .. } => {
-                        if self.screen == ActiveScreen::Reader && !self.settings_open {
+                        if self.screen == ActiveScreen::Reader
+                            && !self.settings_open
+                            && !self.show_toc
+                        {
                             if let Some(db) = &self.fictionary_db {
                                 let series = self
                                     .active_book
@@ -481,7 +564,36 @@ impl AppState {
             return false;
         }
 
-        // 2. Fictionary card dismissal
+        // 2. Table of Contents drawer
+        if self.show_toc {
+            let rows = self.toc_rows();
+            if let Some(action) =
+                toc_hit_test(self.width, self.height, x, y, &rows, self.toc_page)
+            {
+                match action {
+                    TocAction::SelectChapter(ch) => {
+                        self.goto_chapter(ch, false);
+                        self.show_toc = false;
+                    }
+                    TocAction::PrevPage => {
+                        self.toc_page = self.toc_page.saturating_sub(1);
+                    }
+                    TocAction::NextPage => {
+                        let total_pages = rows.len().div_ceil(TOC_ROWS_PER_PAGE).max(1);
+                        if self.toc_page + 1 < total_pages {
+                            self.toc_page += 1;
+                        }
+                    }
+                    TocAction::Close => {
+                        self.show_toc = false;
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+
+        // 3. Fictionary card dismissal
         if self.active_fictionary.is_some() {
             if hit_test_dismiss(self.width, self.height, x, y) {
                 self.active_fictionary = None;
@@ -531,6 +643,18 @@ impl AppState {
                             HudAction::BackToLibrary => {
                                 self.hud_visible = false;
                                 self.screen = ActiveScreen::Shelf;
+                            }
+                            HudAction::OpenToc => {
+                                let rows = self.toc_rows();
+                                let cur_ch = self
+                                    .active_book
+                                    .as_ref()
+                                    .map(|b| b.chapter_index)
+                                    .unwrap_or(0);
+                                self.toc_page = page_for_chapter(&rows, cur_ch);
+                                self.show_toc = true;
+                                self.settings_open = false;
+                                self.hud_visible = false;
                             }
                             HudAction::ToggleDarkMode => {
                                 self.settings.dark_mode = !self.settings.dark_mode;
@@ -834,6 +958,8 @@ fn main() -> Result<()> {
         hud_visible: false,
         settings_open: cli.show_settings,
         settings_tab,
+        show_toc: false,
+        toc_page: 0,
         sleeping: cli.sleep_cover,
         fictionary_db,
         active_fictionary: None,
@@ -847,6 +973,18 @@ fn main() -> Result<()> {
         }
         if let Some(book) = &mut app.active_book {
             book.page_index = cli.page.min(book.pages.len().saturating_sub(1));
+        }
+        if cli.show_toc {
+            let rows = app.toc_rows();
+            let cur_ch = app
+                .active_book
+                .as_ref()
+                .map(|b| b.chapter_index)
+                .unwrap_or(0);
+            app.toc_page = page_for_chapter(&rows, cur_ch);
+            app.show_toc = true;
+            app.settings_open = false;
+            app.hud_visible = false;
         }
     }
 
@@ -873,6 +1011,18 @@ fn main() -> Result<()> {
 
         app.sleeping = cli.sleep_cover;
         app.settings_open = cli.show_settings;
+        if cli.show_toc && app.active_book.is_some() {
+            let rows = app.toc_rows();
+            let cur_ch = app
+                .active_book
+                .as_ref()
+                .map(|b| b.chapter_index)
+                .unwrap_or(0);
+            app.toc_page = page_for_chapter(&rows, cur_ch);
+            app.show_toc = true;
+            app.settings_open = false;
+            app.hud_visible = false;
+        }
 
         let mut buf = GrayBuffer::new(app.width, app.height, 255);
         app.render(&mut buf, 94);
