@@ -472,10 +472,40 @@ mod linux_hal {
         alt_buffer_data: MxcfbAltBufferData,
     }
 
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct MxcfbSwipeData {
+        direction: u32,
+        steps: u32,
+    }
+
+    /// Exact 96-byte MediaTek `hwtcon` update struct (`eink/mtk-kindle.h`) for
+    /// Kindle 11th/12th Gen Basic, Paperwhite 5/6, Scribe, and Colorsoft.
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct MxcfbUpdateDataMtk {
+        update_region: MxcfbRect,
+        waveform_mode: u32,
+        update_mode: u32,
+        update_marker: u32,
+        temp: i32,
+        flags: u32,
+        dither_mode: i32,
+        quant_bit: i32,
+        alt_buffer_data: MxcfbAltBufferData,
+        swipe_data: MxcfbSwipeData,
+        hist_bw_waveform_mode: u32,
+        hist_gray_waveform_mode: u32,
+        ts_pxp: u32,
+        ts_epdc: u32,
+    }
+
     const fn iow_fb(nr: u32, size: usize) -> libc::c_ulong {
         ((1u32 << 30) | ((size as u32) << 16) | ((b'F' as u32) << 8) | nr) as libc::c_ulong
     }
 
+    const MXCFB_SEND_UPDATE_MTK: libc::c_ulong =
+        iow_fb(0x2E, std::mem::size_of::<MxcfbUpdateDataMtk>());
     const MXCFB_SEND_UPDATE_V1: libc::c_ulong =
         iow_fb(0x2E, std::mem::size_of::<MxcfbUpdateData>());
     const MXCFB_SEND_UPDATE_V2: libc::c_ulong =
@@ -630,6 +660,31 @@ mod linux_hal {
 
             self.marker = self.marker.wrapping_add(1).max(1);
 
+            // 1. Try MediaTek hwtcon 96-byte struct first (Kindle 11th/12th Gen Basic, PW5/6, Scribe).
+            let data_mtk = MxcfbUpdateDataMtk {
+                update_region: region,
+                waveform_mode,
+                update_mode,
+                update_marker: self.marker,
+                temp: TEMP_USE_AMBIENT,
+                flags: 0,
+                dither_mode: 0,
+                quant_bit: 0,
+                alt_buffer_data: MxcfbAltBufferData::default(),
+                swipe_data: MxcfbSwipeData::default(),
+                hist_bw_waveform_mode: 0,
+                hist_gray_waveform_mode: 0,
+                ts_pxp: 0,
+                ts_epdc: 0,
+            };
+            let ret_mtk = unsafe {
+                libc::ioctl(self.file.as_raw_fd(), MXCFB_SEND_UPDATE_MTK as _, &data_mtk)
+            };
+            if ret_mtk >= 0 {
+                return;
+            }
+
+            // 2. Fall back to NXP i.MX v1 / v2 structs (PW3/PW4/Oasis).
             let data_v1 = MxcfbUpdateData {
                 update_region: region,
                 waveform_mode,
@@ -639,11 +694,9 @@ mod linux_hal {
                 flags: 0,
                 alt_buffer_data: MxcfbAltBufferData::default(),
             };
-
             let ret =
                 unsafe { libc::ioctl(self.file.as_raw_fd(), MXCFB_SEND_UPDATE_V1 as _, &data_v1) };
             if ret < 0 {
-                // Fall back to v2 struct layout used on newer Kindle/MTK kernels.
                 let data_v2 = MxcfbUpdateDataV2 {
                     update_region: region,
                     waveform_mode,
@@ -660,7 +713,7 @@ mod linux_hal {
                 };
                 if ret2 < 0 {
                     warn!(
-                        "MXCFB_SEND_UPDATE ioctl failed (v1 & v2): {}",
+                        "MXCFB_SEND_UPDATE ioctl failed (mtk, v1 & v2): {}",
                         std::io::Error::last_os_error()
                     );
                 }

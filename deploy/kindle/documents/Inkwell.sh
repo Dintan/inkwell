@@ -10,9 +10,11 @@ LOG="$INKWELL_DIR/inkwell.log"
 
 mkdir -p "$INKWELL_DIR" /mnt/us/inkwell_books 2>/dev/null || true
 echo "=== Inkwell launch $(date) ===" >> "$LOG"
+sync
 
 if [ ! -f "$SRC_BIN" ]; then
     echo "ERROR: Binary not found at $SRC_BIN" >> "$LOG"
+    sync
     exit 1
 fi
 
