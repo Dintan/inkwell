@@ -1,0 +1,22 @@
+{
+    "items": [
+        {
+            "name": "Inkwell",
+            "priority": 1,
+            "items": [
+                {
+                    "name": "Start Inkwell",
+                    "priority": 1,
+                    "action": "bin/start_inkwell.sh",
+                    "exitmenu": true
+                },
+                {
+                    "name": "Start Inkwell (No Framework Stop)",
+                    "priority": 2,
+                    "action": "bin/start_inkwell.sh --no-stop-framework",
+                    "exitmenu": true
+                }
+            ]
+        }
+    ]
+}

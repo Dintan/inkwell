@@ -1,0 +1,16 @@
+[package]
+name = "inkwell-typeset"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+inkwell-core = { path = "../inkwell-core" }
+inkwell-epub = { path = "../inkwell-epub" }
+anyhow = { workspace = true }
+rustybuzz = { workspace = true }
+swash = { workspace = true }
+hyphenation = { workspace = true }
+image = { workspace = true }
+log = { workspace = true }

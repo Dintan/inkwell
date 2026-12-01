@@ -1,0 +1,15 @@
+[package]
+name = "inkwell-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+inkwell-core = { path = "../inkwell-core" }
+anyhow = { workspace = true }
+tiny-skia = { workspace = true }
+image = { workspace = true }
+rusqlite = { workspace = true }
+swash = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,249 @@
+use inkwell_epub::EmbeddedFont;
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use swash::{Attributes, FontRef, StringId, Style, Weight};
+
+/// Four standard style faces for a font family.
+#[derive(Debug, Default, Clone)]
+struct FontFamilyFaces {
+    display_name: String,
+    regular: Option<Vec<u8>>,
+    italic: Option<Vec<u8>>,
+    bold: Option<Vec<u8>>,
+    bold_italic: Option<Vec<u8>>,
+}
+
+impl FontFamilyFaces {
+    fn insert(&mut self, bold: bool, italic: bool, bytes: Vec<u8>) {
+        match (bold, italic) {
+            (false, false) => self.regular = Some(bytes),
+            (false, true) => self.italic = Some(bytes),
+            (true, false) => self.bold = Some(bytes),
+            (true, true) => self.bold_italic = Some(bytes),
+        }
+    }
+
+    fn resolve(&self, bold: bool, italic: bool) -> Option<&[u8]> {
+        match (bold, italic) {
+            (true, true) => self
+                .bold_italic
+                .as_deref()
+                .or(self.bold.as_deref())
+                .or(self.italic.as_deref())
+                .or(self.regular.as_deref()),
+            (true, false) => self
+                .bold
+                .as_deref()
+                .or(self.regular.as_deref())
+                .or(self.bold_italic.as_deref())
+                .or(self.italic.as_deref()),
+            (false, true) => self
+                .italic
+                .as_deref()
+                .or(self.regular.as_deref())
+                .or(self.bold_italic.as_deref())
+                .or(self.bold.as_deref()),
+            (false, false) => self
+                .regular
+                .as_deref()
+                .or(self.italic.as_deref())
+                .or(self.bold.as_deref())
+                .or(self.bold_italic.as_deref()),
+        }
+    }
+}
+
+/// In-memory font registry supporting bundled system/reader fonts and EPUB embedded `@font-face` fonts.
+#[derive(Debug, Default, Clone)]
+pub struct FontStore {
+    families: HashMap<String, FontFamilyFaces>,
+}
+
+impl FontStore {
+    pub fn new() -> Self {
+        Self {
+            families: HashMap::new(),
+        }
+    }
+
+    /// Recursively scan `dir` for `.ttf` and `.otf` font files and register them grouped by family and style.
+    /// Returns the number of font files successfully loaded.
+    pub fn load_dir(&mut self, dir: &Path) -> usize {
+        if !dir.exists() {
+            return 0;
+        }
+        let mut loaded = 0;
+        self.scan_dir_rec(dir, &mut loaded);
+        loaded
+    }
+
+    fn scan_dir_rec(&mut self, dir: &Path, loaded: &mut usize) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                self.scan_dir_rec(&path, loaded);
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase());
+            if !matches!(ext.as_deref(), Some("ttf") | Some("otf")) {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Unknown");
+            let (family, bold, italic) = inspect_font_metadata(&bytes, stem);
+            self.insert_font(&family, bold, italic, bytes);
+            *loaded += 1;
+        }
+    }
+
+    /// Register embedded fonts extracted from an EPUB's `@font-face` rules.
+    pub fn register_embedded(&mut self, fonts: &[EmbeddedFont]) {
+        for f in fonts {
+            if f.bytes.is_empty() {
+                continue;
+            }
+            self.insert_font(&f.family, f.bold, f.italic, f.bytes.clone());
+        }
+    }
+
+    fn insert_font(&mut self, family: &str, bold: bool, italic: bool, bytes: Vec<u8>) {
+        let key = normalize_family_key(family);
+        if key.is_empty() {
+            return;
+        }
+        let entry = self
+            .families
+            .entry(key)
+            .or_insert_with(|| FontFamilyFaces {
+                display_name: family.trim().to_string(),
+                ..Default::default()
+            });
+        entry.insert(bold, italic, bytes);
+    }
+
+    /// Return a sorted list of human-readable font family names available in the store.
+    pub fn available_families(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .families
+            .values()
+            .map(|f| f.display_name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Resolve font bytes for the requested family (or `fallback_body`, or any loaded family)
+    /// matching `(bold, italic)` as closely as possible.
+    pub fn resolve(
+        &self,
+        preferred: Option<&str>,
+        fallback_body: &str,
+        bold: bool,
+        italic: bool,
+    ) -> Option<&[u8]> {
+        if let Some(pref) = preferred {
+            let key = normalize_family_key(pref);
+            if let Some(fam) = self.families.get(&key) {
+                if let Some(bytes) = fam.resolve(bold, italic) {
+                    return Some(bytes);
+                }
+            }
+        }
+
+        let fb_key = normalize_family_key(fallback_body);
+        if let Some(fam) = self.families.get(&fb_key) {
+            if let Some(bytes) = fam.resolve(bold, italic) {
+                return Some(bytes);
+            }
+        }
+
+        // Last-resort fallback: pick any registered family deterministically
+        self.families
+            .values()
+            .find_map(|fam| fam.resolve(bold, italic))
+    }
+}
+
+/// Normalize a font family name for fuzzy matching:
+/// `"IBM Plex Serif"` and `"IBMPlexSerif"` both normalize to `"ibmplexserif"`.
+fn normalize_family_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// Inspect OpenType `name` and OS/2 attributes via `swash::FontRef`, falling back to filename conventions.
+fn inspect_font_metadata(bytes: &[u8], filename_stem: &str) -> (String, bool, bool) {
+    let (fn_family, fn_bold, fn_italic) = parse_filename_stem(filename_stem);
+
+    if let Some(font) = FontRef::from_index(bytes, 0) {
+        let attrs: Attributes = font.attributes();
+        let bold = attrs.weight() >= Weight::SEMI_BOLD || fn_bold;
+        let italic = matches!(attrs.style(), Style::Italic | Style::Oblique(_)) || fn_italic;
+
+        let strings = font.localized_strings();
+        let ot_family = strings
+            .find_by_id(StringId::TypographicFamily, None)
+            .or_else(|| strings.find_by_id(StringId::Family, None))
+            .map(|s| s.to_string());
+
+        if let Some(fam) = ot_family {
+            let trimmed = fam.trim();
+            if !trimmed.is_empty() {
+                return (trimmed.to_string(), bold, italic);
+            }
+        }
+        return (fn_family, bold, italic);
+    }
+
+    (fn_family, fn_bold, fn_italic)
+}
+
+/// Parse filenames like `IBMPlexSerif-Regular`, `BitterPro-BoldItalic`, `Alegreya-Italic`.
+fn parse_filename_stem(stem: &str) -> (String, bool, bool) {
+    let (base, suffix) = match stem.rsplit_once('-') {
+        Some((b, s)) => (b, s.to_ascii_lowercase()),
+        None => (stem, String::new()),
+    };
+
+    let bold = suffix.contains("bold") || suffix.contains("semibold") || suffix.contains("black");
+    let italic = suffix.contains("italic") || suffix.contains("oblique");
+
+    // Insert spaces in CamelCase stems when no spaces exist (e.g., `IBMPlexSerif` -> `IBM Plex Serif`)
+    let family = if base.contains(' ') {
+        base.trim().to_string()
+    } else {
+        prettify_camel_family(base)
+    };
+
+    (family, bold, italic)
+}
+
+fn prettify_camel_family(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len() + 4);
+    for (i, &c) in chars.iter().enumerate() {
+        if i > 0 && c.is_uppercase() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_lowercase());
+            if prev.is_lowercase() || (prev.is_uppercase() && next_lower) {
+                out.push(' ');
+            }
+        }
+        out.push(c);
+    }
+    out
+}

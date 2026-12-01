@@ -1,0 +1,615 @@
+use crate::css::CssStyleSheet;
+use crate::{Block, BlockStyle, StyledSpan, TextAlign};
+use html5ever::tendril::TendrilSink;
+use markup5ever_rcdom::{Handle, NodeData, RcDom};
+use std::io::Cursor;
+
+/// Inherited inline formatting state while walking a block's children.
+#[derive(Debug, Clone, Default)]
+struct InlineState {
+    bold: bool,
+    italic: bool,
+    uppercase: bool,
+    small_caps: bool,
+    font_family: Option<String>,
+    font_size_em: Option<f32>,
+    letter_spacing_em: Option<f32>,
+}
+
+/// Callback type for loading an image by its relative `src` attribute from the EPUB archive.
+pub type ImageLoader<'a> = &'a mut dyn FnMut(&str) -> Option<Vec<u8>>;
+
+/// Parse an XHTML chapter document into a sequence of semantic `Block`s.
+pub fn parse_xhtml_blocks(
+    xhtml: &str,
+    stylesheet: &CssStyleSheet,
+    load_image: ImageLoader<'_>,
+) -> (Option<String>, Vec<Block>) {
+    let mut cursor = Cursor::new(xhtml.as_bytes());
+    let dom = html5ever::parse_document(RcDom::default(), Default::default())
+        .from_utf8()
+        .read_from(&mut cursor)
+        .unwrap_or_else(|_| RcDom::default());
+
+    // Collect any `<style>` tags in `<head>` or `<body>` into a local stylesheet copy
+    let mut local_css = stylesheet.clone();
+    let mut title_text: Option<String> = None;
+    collect_head_info(&dom.document, &mut local_css, &mut title_text);
+
+    // Find `<body>` if present, otherwise walk from document root
+    let body = find_element(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
+
+    let mut blocks = Vec::new();
+    let default_block_style = BlockStyle::default();
+    walk_blocks(&body, &local_css, &default_block_style, load_image, &mut blocks);
+
+    (title_text, blocks)
+}
+
+fn collect_head_info(node: &Handle, css: &mut CssStyleSheet, title: &mut Option<String>) {
+    if let NodeData::Element { ref name, .. } = node.data {
+        let tag = name.local.as_ref().to_ascii_lowercase();
+        if tag == "style" {
+            let text = collect_plain_text(node);
+            if !text.trim().is_empty() {
+                css.parse_css(&text);
+            }
+            return;
+        }
+        if tag == "title" && title.is_none() {
+            let text = collect_plain_text(node);
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                *title = Some(trimmed.to_string());
+            }
+            return;
+        }
+    }
+    for child in node.children.borrow().iter() {
+        collect_head_info(child, css, title);
+    }
+}
+
+fn find_element(node: &Handle, target_tag: &str) -> Option<Handle> {
+    if let NodeData::Element { ref name, .. } = node.data {
+        if name.local.as_ref().eq_ignore_ascii_case(target_tag) {
+            return Some(node.clone());
+        }
+    }
+    for child in node.children.borrow().iter() {
+        if let Some(found) = find_element(child, target_tag) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn collect_plain_text(node: &Handle) -> String {
+    let mut out = String::new();
+    match node.data {
+        NodeData::Text { ref contents } => {
+            out.push_str(&contents.borrow());
+        }
+        _ => {
+            for child in node.children.borrow().iter() {
+                out.push_str(&collect_plain_text(child));
+            }
+        }
+    }
+    out
+}
+
+fn get_attr(attrs: &[html5ever::Attribute], key: &str) -> Option<String> {
+    for attr in attrs {
+        if attr.name.local.as_ref().eq_ignore_ascii_case(key) {
+            return Some(attr.value.to_string());
+        }
+    }
+    None
+}
+
+fn walk_blocks(
+    node: &Handle,
+    css: &CssStyleSheet,
+    inherited: &BlockStyle,
+    load_image: ImageLoader<'_>,
+    blocks: &mut Vec<Block>,
+) {
+    for child in node.children.borrow().iter() {
+        match child.data {
+            NodeData::Element {
+                ref name,
+                ref attrs,
+                ..
+            } => {
+                let tag = name.local.as_ref().to_ascii_lowercase();
+                if matches!(tag.as_str(), "head" | "script" | "style" | "nav" | "meta" | "link") {
+                    continue;
+                }
+
+                let attrs_ref = attrs.borrow();
+                let class_str = get_attr(&attrs_ref, "class").unwrap_or_default();
+                let classes: Vec<&str> = class_str.split_whitespace().collect();
+                let inline_style = get_attr(&attrs_ref, "style");
+
+                let decl = css.resolve(&tag, &classes, inline_style.as_deref());
+
+                match tag.as_str() {
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                        let level: u8 = tag[1..].parse().unwrap_or(2).min(3);
+                        let mut style = default_heading_style(level);
+                        decl.apply_to_block_style(&mut style);
+                        let base_inline = inline_from_block(&style, &decl, true);
+                        let spans = collect_spans(child, css, &base_inline);
+                        if !spans.is_empty() {
+                            blocks.push(Block::Heading { level, style, spans });
+                        }
+                    }
+                    "hr" => {
+                        blocks.push(Block::Rule);
+                    }
+                    "img" => {
+                        if let Some(src) = get_attr(&attrs_ref, "src") {
+                            let alt = get_attr(&attrs_ref, "alt").unwrap_or_default();
+                            if let Some(bytes) = load_image(&src) {
+                                blocks.push(Block::Image { bytes, alt });
+                            }
+                        }
+                    }
+                    "svg" => {
+                        if let Some((src, alt)) = find_svg_image(child) {
+                            if let Some(bytes) = load_image(&src) {
+                                blocks.push(Block::Image { bytes, alt });
+                            }
+                        }
+                    }
+                    "p" | "li" | "figcaption" | "pre" => {
+                        // Check if this paragraph is just an image wrapper
+                        if let Some((src, alt)) = find_sole_image(child) {
+                            if let Some(bytes) = load_image(&src) {
+                                blocks.push(Block::Image { bytes, alt });
+                                continue;
+                            }
+                        }
+
+                        // Check if it is an explicit scene-break class
+                        let is_scene_break_class = classes.iter().any(|c| {
+                            let cl = c.to_ascii_lowercase();
+                            cl.contains("scene-break")
+                                || cl.contains("scenebreak")
+                                || cl.contains("se-break")
+                                || cl == "asterism"
+                                || cl == "ornament"
+                        });
+
+                        let mut style = inherited.clone();
+                        // Standard paragraph defaults before CSS overrides
+                        if tag == "p" && style.text_indent_em == 0.0 && style.align == TextAlign::Justify {
+                            style.text_indent_em = 1.2;
+                        }
+                        decl.apply_to_block_style(&mut style);
+
+                        let base_inline = inline_from_block(&style, &decl, false);
+                        let spans = collect_spans(child, css, &base_inline);
+
+                        if is_scene_break_class {
+                            let sym: String = spans.iter().map(|s| s.text.as_str()).collect();
+                            let trimmed = sym.trim();
+                            blocks.push(Block::SceneBreak {
+                                symbol: if trimmed.is_empty() {
+                                    "* * *".to_string()
+                                } else {
+                                    trimmed.to_string()
+                                },
+                            });
+                        } else if !spans.is_empty() {
+                            // Heuristic: short symbol-only centered paragraph -> SceneBreak
+                            let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
+                            let trimmed = plain.trim();
+                            if is_ornamental_scene_break(trimmed, style.align) {
+                                blocks.push(Block::SceneBreak {
+                                    symbol: trimmed.to_string(),
+                                });
+                            } else {
+                                blocks.push(Block::Paragraph { style, spans });
+                            }
+                        }
+                    }
+                    "div" | "section" | "article" | "blockquote" | "header" | "footer"
+                    | "aside" | "main" | "ul" | "ol" | "figure" => {
+                        let mut child_style = inherited.clone();
+                        if tag == "blockquote" {
+                            child_style.margin_left_em += 1.5;
+                            child_style.margin_right_em += 1.5;
+                            child_style.margin_top_em = child_style.margin_top_em.max(0.6);
+                            child_style.margin_bottom_em = child_style.margin_bottom_em.max(0.6);
+                        }
+                        decl.apply_to_block_style(&mut child_style);
+
+                        // If container has direct text/inline content without block children,
+                        // emit it as a paragraph.
+                        if has_block_children(child) {
+                            walk_blocks(child, css, &child_style, load_image, blocks);
+                        } else {
+                            // Check for lone image
+                            if let Some((src, alt)) = find_sole_image(child) {
+                                if let Some(bytes) = load_image(&src) {
+                                    blocks.push(Block::Image { bytes, alt });
+                                    continue;
+                                }
+                            }
+                            let base_inline = inline_from_block(&child_style, &decl, false);
+                            let spans = collect_spans(child, css, &base_inline);
+                            if !spans.is_empty() {
+                                blocks.push(Block::Paragraph {
+                                    style: child_style,
+                                    spans,
+                                });
+                            }
+                        }
+                    }
+                    _ => {
+                        // Recurse into unknown wrapper tags
+                        walk_blocks(child, css, inherited, load_image, blocks);
+                    }
+                }
+            }
+            NodeData::Text { ref contents } => {
+                let raw = contents.borrow();
+                let collapsed = collapse_whitespace(&raw);
+                let trimmed = collapsed.trim();
+                if !trimmed.is_empty() {
+                    blocks.push(Block::Paragraph {
+                        style: inherited.clone(),
+                        spans: vec![StyledSpan {
+                            text: trimmed.to_string(),
+                            bold: false,
+                            italic: false,
+                            uppercase: inherited.uppercase,
+                            small_caps: false,
+                            font_family: inherited.font_family.clone(),
+                            font_size_em: None,
+                            letter_spacing_em: None,
+                        }],
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn default_heading_style(level: u8) -> BlockStyle {
+    match level {
+        1 => BlockStyle {
+            align: TextAlign::Center,
+            text_indent_em: 0.0,
+            margin_top_em: 1.8,
+            margin_bottom_em: 1.2,
+            margin_left_em: 0.0,
+            margin_right_em: 0.0,
+            font_family: None,
+            font_size_em: 1.55,
+            uppercase: false,
+            letter_spacing_em: 0.04,
+        },
+        2 => BlockStyle {
+            align: TextAlign::Center,
+            text_indent_em: 0.0,
+            margin_top_em: 1.4,
+            margin_bottom_em: 0.9,
+            margin_left_em: 0.0,
+            margin_right_em: 0.0,
+            font_family: None,
+            font_size_em: 1.3,
+            uppercase: false,
+            letter_spacing_em: 0.02,
+        },
+        _ => BlockStyle {
+            align: TextAlign::Left,
+            text_indent_em: 0.0,
+            margin_top_em: 1.1,
+            margin_bottom_em: 0.6,
+            margin_left_em: 0.0,
+            margin_right_em: 0.0,
+            font_family: None,
+            font_size_em: 1.12,
+            uppercase: false,
+            letter_spacing_em: 0.0,
+        },
+    }
+}
+
+fn inline_from_block(
+    style: &BlockStyle,
+    decl: &crate::css::CssDecl,
+    default_bold: bool,
+) -> InlineState {
+    InlineState {
+        bold: decl.bold.unwrap_or(default_bold),
+        italic: decl.italic.unwrap_or(false),
+        uppercase: style.uppercase || decl.uppercase.unwrap_or(false),
+        small_caps: decl.small_caps.unwrap_or(false),
+        font_family: style.font_family.clone(),
+        font_size_em: None,
+        letter_spacing_em: if style.letter_spacing_em != 0.0 {
+            Some(style.letter_spacing_em)
+        } else {
+            None
+        },
+    }
+}
+
+fn has_block_children(node: &Handle) -> bool {
+    for child in node.children.borrow().iter() {
+        if let NodeData::Element { ref name, .. } = child.data {
+            let tag = name.local.as_ref().to_ascii_lowercase();
+            if matches!(
+                tag.as_str(),
+                "p" | "div"
+                    | "section"
+                    | "article"
+                    | "blockquote"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "h4"
+                    | "h5"
+                    | "h6"
+                    | "hr"
+                    | "ul"
+                    | "ol"
+                    | "li"
+                    | "figure"
+                    | "figcaption"
+                    | "header"
+                    | "footer"
+                    | "pre"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn find_sole_image(node: &Handle) -> Option<(String, String)> {
+    let mut found: Option<(String, String)> = None;
+    for child in node.children.borrow().iter() {
+        match child.data {
+            NodeData::Text { ref contents } => {
+                if !contents.borrow().trim().is_empty() {
+                    return None;
+                }
+            }
+            NodeData::Element {
+                ref name,
+                ref attrs,
+                ..
+            } => {
+                let tag = name.local.as_ref().to_ascii_lowercase();
+                if tag == "img" {
+                    if found.is_some() {
+                        return None;
+                    }
+                    let attrs_ref = attrs.borrow();
+                    let src = get_attr(&attrs_ref, "src")?;
+                    let alt = get_attr(&attrs_ref, "alt").unwrap_or_default();
+                    found = Some((src, alt));
+                } else if tag == "svg" {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = find_svg_image(child);
+                } else if matches!(tag.as_str(), "span" | "a") {
+                    if let Some(inner) = find_sole_image(child) {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(inner);
+                    } else if !collect_plain_text(child).trim().is_empty() {
+                        return None;
+                    }
+                } else {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn find_svg_image(node: &Handle) -> Option<(String, String)> {
+    for child in node.children.borrow().iter() {
+        if let NodeData::Element {
+            ref name,
+            ref attrs,
+            ..
+        } = child.data
+        {
+            if name.local.as_ref().eq_ignore_ascii_case("image") {
+                let attrs_ref = attrs.borrow();
+                for attr in attrs_ref.iter() {
+                    let local = attr.name.local.as_ref();
+                    if local.eq_ignore_ascii_case("href") {
+                        return Some((attr.value.to_string(), String::new()));
+                    }
+                }
+            }
+            if let Some(res) = find_svg_image(child) {
+                return Some(res);
+            }
+        }
+    }
+    None
+}
+
+fn collect_spans(node: &Handle, css: &CssStyleSheet, base: &InlineState) -> Vec<StyledSpan> {
+    let mut raw_spans = Vec::new();
+    collect_spans_rec(node, css, base, &mut raw_spans);
+
+    // Trim leading whitespace on first span and trailing whitespace on last span
+    if let Some(first) = raw_spans.first_mut() {
+        let trimmed = first.text.trim_start().to_string();
+        first.text = trimmed;
+    }
+    if let Some(last) = raw_spans.last_mut() {
+        let trimmed = last.text.trim_end().to_string();
+        last.text = trimmed;
+    }
+
+    // Remove empty spans and merge adjacent identical spans
+    let mut merged: Vec<StyledSpan> = Vec::new();
+    for span in raw_spans {
+        if span.text.is_empty() {
+            continue;
+        }
+        if let Some(prev) = merged.last_mut() {
+            if prev.bold == span.bold
+                && prev.italic == span.italic
+                && prev.uppercase == span.uppercase
+                && prev.small_caps == span.small_caps
+                && prev.font_family == span.font_family
+                && prev.font_size_em == span.font_size_em
+                && prev.letter_spacing_em == span.letter_spacing_em
+            {
+                // Avoid double spaces across span boundaries
+                if prev.text.ends_with(' ') && span.text.starts_with(' ') {
+                    prev.text.push_str(&span.text[1..]);
+                } else {
+                    prev.text.push_str(&span.text);
+                }
+                continue;
+            }
+        }
+        merged.push(span);
+    }
+
+    merged
+}
+
+fn collect_spans_rec(
+    node: &Handle,
+    css: &CssStyleSheet,
+    state: &InlineState,
+    out: &mut Vec<StyledSpan>,
+) {
+    for child in node.children.borrow().iter() {
+        match child.data {
+            NodeData::Text { ref contents } => {
+                let raw = contents.borrow();
+                let collapsed = collapse_whitespace(&raw);
+                if !collapsed.is_empty() {
+                    out.push(StyledSpan {
+                        text: collapsed,
+                        bold: state.bold,
+                        italic: state.italic,
+                        uppercase: state.uppercase,
+                        small_caps: state.small_caps,
+                        font_family: state.font_family.clone(),
+                        font_size_em: state.font_size_em,
+                        letter_spacing_em: state.letter_spacing_em,
+                    });
+                }
+            }
+            NodeData::Element {
+                ref name,
+                ref attrs,
+                ..
+            } => {
+                let tag = name.local.as_ref().to_ascii_lowercase();
+                if tag == "br" {
+                    out.push(StyledSpan {
+                        text: "\n".to_string(),
+                        bold: state.bold,
+                        italic: state.italic,
+                        uppercase: state.uppercase,
+                        small_caps: state.small_caps,
+                        font_family: state.font_family.clone(),
+                        font_size_em: state.font_size_em,
+                        letter_spacing_em: state.letter_spacing_em,
+                    });
+                    continue;
+                }
+                if matches!(tag.as_str(), "script" | "style" | "img" | "svg") {
+                    continue;
+                }
+
+                let attrs_ref = attrs.borrow();
+                let class_str = get_attr(&attrs_ref, "class").unwrap_or_default();
+                let classes: Vec<&str> = class_str.split_whitespace().collect();
+                let inline_style = get_attr(&attrs_ref, "style");
+
+                let decl = css.resolve(&tag, &classes, inline_style.as_deref());
+                let mut next = state.clone();
+
+                match tag.as_str() {
+                    "em" | "i" | "cite" | "dfn" | "var" => next.italic = true,
+                    "strong" | "b" => next.bold = true,
+                    "small" => next.font_size_em = Some(next.font_size_em.unwrap_or(1.0) * 0.85),
+                    "sup" | "sub" => {
+                        next.font_size_em = Some(next.font_size_em.unwrap_or(1.0) * 0.72)
+                    }
+                    _ => {}
+                }
+
+                if let Some(b) = decl.bold {
+                    next.bold = b;
+                }
+                if let Some(i) = decl.italic {
+                    next.italic = i;
+                }
+                if let Some(u) = decl.uppercase {
+                    next.uppercase = u;
+                }
+                if let Some(sc) = decl.small_caps {
+                    next.small_caps = sc;
+                }
+                if let Some(ref f) = decl.font_family {
+                    next.font_family = Some(f.clone());
+                }
+                if let Some(sz) = decl.font_size_em {
+                    next.font_size_em = Some(sz);
+                }
+                if let Some(ls) = decl.letter_spacing_em {
+                    next.letter_spacing_em = Some(ls);
+                }
+
+                collect_spans_rec(child, css, &next, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collapse_whitespace(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_ws = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !in_ws {
+                out.push(' ');
+                in_ws = true;
+            }
+        } else {
+            out.push(ch);
+            in_ws = false;
+        }
+    }
+    out
+}
+
+fn is_ornamental_scene_break(trimmed: &str, align: TextAlign) -> bool {
+    if trimmed.is_empty() || trimmed.chars().count() > 12 {
+        return false;
+    }
+    let has_alnum = trimmed.chars().any(|c| c.is_alphanumeric());
+    if has_alnum {
+        return false;
+    }
+    align == TextAlign::Center
+        || trimmed
+            .chars()
+            .all(|c| c.is_whitespace() || matches!(c, '*' | '•' | '·' | '§' | '❧' | '❦' | '—' | '–' | '-' | '~' | '#' | '♦' | '❖' | '✦' | '✧' | '⁂'))
+}

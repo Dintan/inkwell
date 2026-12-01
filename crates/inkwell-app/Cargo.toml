@@ -1,0 +1,21 @@
+[package]
+name = "inkwell-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "inkwell"
+path = "src/main.rs"
+
+[dependencies]
+inkwell-core = { path = "../inkwell-core" }
+inkwell-epub = { path = "../inkwell-epub" }
+inkwell-typeset = { path = "../inkwell-typeset" }
+inkwell-hal = { path = "../inkwell-hal" }
+inkwell-ui = { path = "../inkwell-ui" }
+anyhow = { workspace = true }
+clap = { workspace = true }
+env_logger = { workspace = true }
+log = { workspace = true }
+image = { workspace = true }
