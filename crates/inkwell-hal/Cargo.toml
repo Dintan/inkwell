@@ -11,6 +11,8 @@ inkwell-core = { path = "../inkwell-core" }
 anyhow = { workspace = true }
 log = { workspace = true }
 image = { workspace = true }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
 winit = { workspace = true }
 softbuffer = { workspace = true }
 

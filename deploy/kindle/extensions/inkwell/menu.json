@@ -5,16 +5,22 @@
             "priority": 1,
             "items": [
                 {
-                    "name": "Start Inkwell",
+                    "name": "Launch Inkwell",
                     "priority": 1,
                     "action": "bin/start_inkwell.sh",
                     "exitmenu": true
                 },
                 {
-                    "name": "Start Inkwell (No Framework Stop)",
+                    "name": "Enable Auto-Boot on Startup",
                     "priority": 2,
-                    "action": "bin/start_inkwell.sh --no-stop-framework",
-                    "exitmenu": true
+                    "action": "bin/install_autoboot.sh",
+                    "exitmenu": false
+                },
+                {
+                    "name": "Disable Auto-Boot",
+                    "priority": 3,
+                    "action": "bin/uninstall_autoboot.sh",
+                    "exitmenu": false
                 }
             ]
         }

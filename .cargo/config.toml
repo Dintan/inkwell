@@ -1,2 +1,6 @@
-[target.armv7-unknown-linux-gnueabihf]
-linker = "arm-linux-gnueabihf-gcc"
+# Cross-compilation for Kindle ARMv7 static musl (`armv7-unknown-linux-musleabihf`)
+# is handled automatically via `cargo zigbuild` with zero hard-coded host linker paths:
+#
+#   cargo zigbuild --release --target armv7-unknown-linux-musleabihf -p inkwell-app
+#
+# See deploy/kindle/README_KINDLE.md for full deployment instructions.

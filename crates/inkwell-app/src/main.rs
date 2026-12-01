@@ -8,8 +8,8 @@ use inkwell_core::{
     DEFAULT_WIDTH,
 };
 use inkwell_epub::EpubBook;
-use inkwell_hal::simulator::{run_simulator, SimFrameState, SimulatorHardware};
 use inkwell_hal::sleep_cover::{render_cover_fullscreen, render_fallback_sleep};
+use inkwell_hal::SimFrameState;
 use inkwell_typeset::{paginate_chapter, render_page, FontStore, RenderedPage};
 use inkwell_ui::fictionary::{hit_test_dismiss, render_fictionary_card, FictionaryDb, FictionaryEntry};
 use inkwell_ui::reader_hud::{
@@ -27,6 +27,8 @@ use inkwell_ui::toc_sheet::{
 };
 use inkwell_ui::UiFont;
 use log::{info, warn};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser, Debug)]
@@ -43,6 +45,10 @@ struct Cli {
     /// Directory of user reading fonts (.ttf / .otf).
     #[arg(long)]
     fonts: Option<PathBuf>,
+
+    /// Path to persisted reading state JSON file.
+    #[arg(long)]
+    state: Option<PathBuf>,
 
     /// Optional SQLite FTS5 Fictionary database path.
     #[arg(long)]
@@ -85,6 +91,73 @@ struct Cli {
     show_toc: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PersistedState {
+    #[serde(default)]
+    settings: ReaderSettings,
+    #[serde(default)]
+    book_progress: HashMap<String, (usize, usize)>,
+    #[serde(default)]
+    last_book_path: Option<String>,
+}
+
+fn load_persisted_state(path: &Path) -> PersistedState {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str::<PersistedState>(&text) {
+            Ok(state) => {
+                info!("Loaded persisted state from {}", path.display());
+                state
+            }
+            Err(err) => {
+                warn!(
+                    "Failed to parse state file {} ({err}); using defaults",
+                    path.display()
+                );
+                PersistedState::default()
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => PersistedState::default(),
+        Err(err) => {
+            warn!(
+                "Failed to read state file {} ({err}); using defaults",
+                path.display()
+            );
+            PersistedState::default()
+        }
+    }
+}
+
+fn save_persisted_state(path: &Path, state: &PersistedState) {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                warn!(
+                    "Failed to create state directory {}: {err}",
+                    parent.display()
+                );
+                return;
+            }
+        }
+    }
+    match serde_json::to_string_pretty(state) {
+        Ok(json) => {
+            let tmp_path = path.with_extension("json.tmp");
+            if std::fs::write(&tmp_path, &json).is_ok() {
+                if std::fs::rename(&tmp_path, path).is_ok() {
+                    return;
+                }
+                let _ = std::fs::remove_file(&tmp_path);
+            }
+            if let Err(err) = std::fs::write(path, json) {
+                warn!("Failed to save state to {}: {err}", path.display());
+            }
+        }
+        Err(err) => {
+            warn!("Failed to serialize persisted state: {err}");
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveScreen {
     Shelf,
@@ -111,6 +184,9 @@ struct AppState {
     font_families: Vec<String>,
     ui_font: Option<UiFont>,
     settings: ReaderSettings,
+    state_path: Option<PathBuf>,
+    book_progress: HashMap<String, (usize, usize)>,
+    last_book_path: Option<String>,
     hud_visible: bool,
     settings_open: bool,
     settings_tab: SettingsTab,
@@ -121,7 +197,36 @@ struct AppState {
     active_fictionary: Option<FictionaryEntry>,
 }
 
+impl Drop for AppState {
+    fn drop(&mut self) {
+        self.persist_state();
+    }
+}
+
 impl AppState {
+    fn persist_state(&mut self) {
+        if let Some(book) = &self.active_book {
+            let key = book.entry.path.to_string_lossy().into_owned();
+            let pos = (book.chapter_index, book.page_index);
+            self.book_progress.insert(key.clone(), pos);
+            self.last_book_path = Some(key);
+            for entry in &mut self.books {
+                if entry.path == book.entry.path {
+                    entry.last_chapter = pos.0;
+                    entry.last_page = pos.1;
+                }
+            }
+        }
+        if let Some(path) = &self.state_path {
+            let persisted = PersistedState {
+                settings: self.settings.clone(),
+                book_progress: self.book_progress.clone(),
+                last_book_path: self.last_book_path.clone(),
+            };
+            save_persisted_state(path, &persisted);
+        }
+    }
+
     fn open_book_by_index(&mut self, idx: usize) {
         if let Some(entry) = self.books.get(idx).cloned() {
             if let Err(err) = self.open_book_entry(entry) {
@@ -130,9 +235,16 @@ impl AppState {
         }
     }
 
-    fn open_book_entry(&mut self, entry: BookEntry) -> Result<()> {
+    fn open_book_entry(&mut self, mut entry: BookEntry) -> Result<()> {
         info!("Opening EPUB: {}", entry.path.display());
         let epub = EpubBook::open(&entry.path)?;
+        let key = entry.path.to_string_lossy().into_owned();
+        if let Some(&(saved_ch, saved_pg)) = self.book_progress.get(&key) {
+            if entry.last_chapter == 0 && entry.last_page == 0 {
+                entry.last_chapter = saved_ch;
+                entry.last_page = saved_pg;
+            }
+        }
         let mut fonts = self.base_fonts.clone();
         fonts.register_embedded(&epub.embedded_fonts);
         self.active_fonts = fonts;
@@ -176,6 +288,7 @@ impl AppState {
         self.show_toc = false;
         self.toc_page = 0;
         self.active_fictionary = None;
+        self.persist_state();
         Ok(())
     }
 
@@ -268,29 +381,42 @@ impl AppState {
         } else {
             0
         };
+        self.persist_state();
     }
 
     fn next_page(&mut self) {
-        let Some(book) = &mut self.active_book else {
-            return;
-        };
-        if book.page_index + 1 < book.pages.len() {
-            book.page_index += 1;
-        } else if book.chapter_index + 1 < book.epub.chapters.len() {
-            let next_ch = book.chapter_index + 1;
-            self.goto_chapter(next_ch, false);
+        let mut advanced_in_chapter = false;
+        let mut next_ch = None;
+        if let Some(book) = &mut self.active_book {
+            if book.page_index + 1 < book.pages.len() {
+                book.page_index += 1;
+                advanced_in_chapter = true;
+            } else if book.chapter_index + 1 < book.epub.chapters.len() {
+                next_ch = Some(book.chapter_index + 1);
+            }
+        }
+        if let Some(ch) = next_ch {
+            self.goto_chapter(ch, false);
+        } else if advanced_in_chapter {
+            self.persist_state();
         }
     }
 
     fn prev_page(&mut self) {
-        let Some(book) = &mut self.active_book else {
-            return;
-        };
-        if book.page_index > 0 {
-            book.page_index -= 1;
-        } else if book.chapter_index > 0 {
-            let prev_ch = book.chapter_index - 1;
-            self.goto_chapter(prev_ch, true);
+        let mut moved_in_chapter = false;
+        let mut prev_ch = None;
+        if let Some(book) = &mut self.active_book {
+            if book.page_index > 0 {
+                book.page_index -= 1;
+                moved_in_chapter = true;
+            } else if book.chapter_index > 0 {
+                prev_ch = Some(book.chapter_index - 1);
+            }
+        }
+        if let Some(ch) = prev_ch {
+            self.goto_chapter(ch, true);
+        } else if moved_in_chapter {
+            self.persist_state();
         }
     }
 
@@ -415,16 +541,26 @@ impl AppState {
         &mut self,
         event: Option<InputEvent>,
         buf: &mut GrayBuffer,
-        hw: &mut SimulatorHardware,
+        hw: &mut dyn HardwareBackend,
     ) -> SimFrameState {
         let mut dirty = event.is_none();
         let mut quit = false;
+
+        if buf.width != self.width || buf.height != self.height {
+            self.width = buf.width;
+            self.height = buf.height;
+            self.repaginate_current_chapter(true);
+            dirty = true;
+        }
 
         if let Some(ev) = event {
             // Wake from sleep cover on any non-Quit input
             if self.sleeping {
                 match ev {
-                    InputEvent::Quit => quit = true,
+                    InputEvent::Quit => {
+                        self.persist_state();
+                        quit = true;
+                    }
                     _ => {
                         self.sleeping = false;
                         hw.wake();
@@ -434,10 +570,12 @@ impl AppState {
             } else {
                 match ev {
                     InputEvent::Quit => {
+                        self.persist_state();
                         quit = true;
                     }
                     InputEvent::ToggleDarkMode => {
                         self.settings.dark_mode = !self.settings.dark_mode;
+                        self.persist_state();
                         dirty = true;
                     }
                     InputEvent::ToggleSleepCover => {
@@ -445,6 +583,7 @@ impl AppState {
                         self.settings_open = false;
                         self.show_toc = false;
                         self.hud_visible = false;
+                        self.persist_state();
                         hw.enter_sleep();
                         dirty = true;
                     }
@@ -452,12 +591,14 @@ impl AppState {
                         let next = (self.settings.brightness as i16 + delta as i16).clamp(0, 24) as u8;
                         self.settings.brightness = next;
                         hw.set_brightness(next);
+                        self.persist_state();
                         dirty = true;
                     }
                     InputEvent::WarmthDelta(delta) => {
                         let next = (self.settings.warmth as i16 + delta as i16).clamp(0, 24) as u8;
                         self.settings.warmth = next;
                         hw.set_warmth(next);
+                        self.persist_state();
                         dirty = true;
                     }
                     InputEvent::ToggleMenu => {
@@ -552,7 +693,7 @@ impl AppState {
         }
     }
 
-    fn handle_tap(&mut self, x: u32, y: u32, hw: &mut SimulatorHardware) -> bool {
+    fn handle_tap(&mut self, x: u32, y: u32, hw: &mut dyn HardwareBackend) -> bool {
         // 1. Settings bottom sheet takes priority
         if self.settings_open {
             if let Some(action) =
@@ -617,6 +758,7 @@ impl AppState {
                         ShelfAction::OpenBook(idx) => self.open_book_by_index(idx),
                         ShelfAction::ToggleDarkMode => {
                             self.settings.dark_mode = !self.settings.dark_mode;
+                            self.persist_state();
                         }
                         ShelfAction::OpenSettings => {
                             self.settings_open = true;
@@ -658,10 +800,12 @@ impl AppState {
                             }
                             HudAction::ToggleDarkMode => {
                                 self.settings.dark_mode = !self.settings.dark_mode;
+                                self.persist_state();
                             }
                             HudAction::ShowSleepCover => {
                                 self.hud_visible = false;
                                 self.sleeping = true;
+                                self.persist_state();
                                 hw.enter_sleep();
                             }
                             HudAction::OpenSettings => {
@@ -692,6 +836,7 @@ impl AppState {
                                 if let Some(book) = &mut self.active_book {
                                     book.page_index = pg.min(book.pages.len().saturating_sub(1));
                                 }
+                                self.persist_state();
                             }
                             HudAction::DismissHud => {
                                 self.hud_visible = false;
@@ -716,10 +861,12 @@ impl AppState {
         }
     }
 
-    fn apply_settings_action(&mut self, action: SettingsAction, hw: &mut SimulatorHardware) {
+    fn apply_settings_action(&mut self, action: SettingsAction, hw: &mut dyn HardwareBackend) {
+        let mut settings_changed = true;
         match action {
             SettingsAction::SwitchTab(tab) => {
                 self.settings_tab = tab;
+                settings_changed = false;
             }
             SettingsAction::PrevFont => self.cycle_font(-1),
             SettingsAction::NextFont => self.cycle_font(1),
@@ -784,7 +931,11 @@ impl AppState {
             }
             SettingsAction::Close => {
                 self.settings_open = false;
+                settings_changed = false;
             }
+        }
+        if settings_changed {
+            self.persist_state();
         }
     }
 }
@@ -801,11 +952,36 @@ fn default_fonts_dir() -> PathBuf {
 }
 
 fn default_library_dir() -> Option<PathBuf> {
-    let candidate = PathBuf::from(r"D:\Books_work\sun_eater_rebuild\clean_epub");
-    if candidate.is_dir() {
-        Some(candidate)
-    } else {
-        None
+    #[cfg(target_os = "linux")]
+    {
+        Some(PathBuf::from("/mnt/us/inkwell_books"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let candidate = PathBuf::from(r"D:\Books_work\sun_eater_rebuild\clean_epub");
+        if candidate.is_dir() {
+            Some(candidate)
+        } else {
+            None
+        }
+    }
+}
+
+fn default_state_path() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        PathBuf::from("/mnt/us/extensions/inkwell/state.json")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            if !local_app_data.is_empty() {
+                return PathBuf::from(local_app_data)
+                    .join("inkwell")
+                    .join("state.json");
+            }
+        }
+        PathBuf::from("inkwell_state.json")
     }
 }
 
@@ -925,9 +1101,21 @@ fn main() -> Result<()> {
         None => None,
     };
 
+    let is_headless = cli.render_png.is_some();
+    let state_path = if is_headless {
+        None
+    } else {
+        Some(cli.state.clone().unwrap_or_else(default_state_path))
+    };
+
+    let persisted = match &state_path {
+        Some(path) => load_persisted_state(path),
+        None => PersistedState::default(),
+    };
+
     let library_dir = cli.library.clone().or_else(default_library_dir);
-    let books = match library_dir.as_deref() {
-        Some(dir) if cli.render_png.is_none() || cli.show_shelf || cli.book.is_none() => {
+    let mut books = match library_dir.as_deref() {
+        Some(dir) if !is_headless || cli.show_shelf || cli.book.is_none() => {
             let scanned = scan_library(dir);
             info!("Scanned {} EPUB books from {}", scanned.len(), dir.display());
             scanned
@@ -935,13 +1123,25 @@ fn main() -> Result<()> {
         _ => Vec::new(),
     };
 
-    let mut settings = ReaderSettings::default();
-    settings.dark_mode = cli.dark;
+    for entry in &mut books {
+        let key = entry.path.to_string_lossy();
+        if let Some(&(ch, pg)) = persisted.book_progress.get(key.as_ref()) {
+            entry.last_chapter = ch;
+            entry.last_page = pg;
+        }
+    }
+
+    let mut settings = persisted.settings;
+    if cli.dark {
+        settings.dark_mode = true;
+    }
 
     let settings_tab = match cli.settings_tab.trim().to_ascii_lowercase().as_str() {
         "display" => SettingsTab::Display,
         _ => SettingsTab::Type,
     };
+
+    let last_book_path = persisted.last_book_path;
 
     let mut app = AppState {
         width: DEFAULT_WIDTH,
@@ -955,6 +1155,9 @@ fn main() -> Result<()> {
         base_fonts,
         ui_font,
         settings,
+        state_path,
+        book_progress: persisted.book_progress,
+        last_book_path: last_book_path.clone(),
         hud_visible: false,
         settings_open: cli.show_settings,
         settings_tab,
@@ -971,8 +1174,10 @@ fn main() -> Result<()> {
         if cli.chapter > 0 {
             app.goto_chapter(cli.chapter, false);
         }
-        if let Some(book) = &mut app.active_book {
-            book.page_index = cli.page.min(book.pages.len().saturating_sub(1));
+        if cli.page > 0 || is_headless {
+            if let Some(book) = &mut app.active_book {
+                book.page_index = cli.page.min(book.pages.len().saturating_sub(1));
+            }
         }
         if cli.show_toc {
             let rows = app.toc_rows();
@@ -985,6 +1190,17 @@ fn main() -> Result<()> {
             app.show_toc = true;
             app.settings_open = false;
             app.hud_visible = false;
+        }
+    } else if !is_headless {
+        if let Some(last_path) = last_book_path.as_deref() {
+            let path = Path::new(last_path);
+            if path.is_file() {
+                if let Ok(entry) = book_entry_from_path(path) {
+                    if let Err(err) = app.open_book_entry(entry) {
+                        warn!("Failed to restore last book {}: {err}", path.display());
+                    }
+                }
+            }
         }
     }
 
@@ -1040,15 +1256,81 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // --- Interactive desktop e-ink simulator ---
+    // --- Interactive mode (Native Kindle Linux HAL vs. Desktop Simulator) ---
     let init_b = app.settings.brightness;
     let init_w = app.settings.warmth;
-    run_simulator(
-        DEFAULT_WIDTH,
-        DEFAULT_HEIGHT,
-        "Inkwell — Native E-Ink Reader",
-        init_b,
-        init_w,
-        move |event, buf, hw| app.handle_event(event, buf, hw),
-    )
+
+    #[cfg(target_os = "linux")]
+    {
+        let full_refresh_every = app.settings.full_refresh_every;
+        inkwell_hal::kindle::run_kindle(
+            init_b,
+            init_w,
+            full_refresh_every,
+            move |event, buf, hw| app.handle_event(event, buf, hw),
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        inkwell_hal::simulator::run_simulator(
+            DEFAULT_WIDTH,
+            DEFAULT_HEIGHT,
+            "Inkwell — Native E-Ink Reader",
+            init_b,
+            init_w,
+            move |event, buf, hw| app.handle_event(event, buf, hw),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persisted_state_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "inkwell_state_test_{}",
+            std::process::id()
+        ));
+        let path = dir.join("state.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut progress = HashMap::new();
+        progress.insert("/mnt/us/inkwell_books/sample.epub".to_string(), (3, 12));
+
+        let mut settings = ReaderSettings::default();
+        settings.font_size_px = 38.0;
+        settings.dark_mode = true;
+        settings.brightness = 18;
+        settings.warmth = 10;
+
+        let original = PersistedState {
+            settings,
+            book_progress: progress,
+            last_book_path: Some("/mnt/us/inkwell_books/sample.epub".to_string()),
+        };
+
+        save_persisted_state(&path, &original);
+        let loaded = load_persisted_state(&path);
+
+        assert_eq!(loaded.settings.font_size_px, 38.0);
+        assert!(loaded.settings.dark_mode);
+        assert_eq!(loaded.settings.brightness, 18);
+        assert_eq!(loaded.settings.warmth, 10);
+        assert_eq!(
+            loaded
+                .book_progress
+                .get("/mnt/us/inkwell_books/sample.epub")
+                .copied(),
+            Some((3, 12))
+        );
+        assert_eq!(
+            loaded.last_book_path.as_deref(),
+            Some("/mnt/us/inkwell_books/sample.epub")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

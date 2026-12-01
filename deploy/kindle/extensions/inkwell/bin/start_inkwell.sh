@@ -4,7 +4,9 @@
 INKWELL_DIR="/mnt/us/extensions/inkwell"
 INKWELL_BIN="${INKWELL_DIR}/bin/inkwell"
 LOG_FILE="${INKWELL_DIR}/inkwell.log"
-BOOKS_DIR="/mnt/us/documents"
+BOOKS_DIR="/mnt/us/inkwell_books"
+FONTS_DIR="/mnt/us/fonts"
+STATE_FILE="${INKWELL_DIR}/state.json"
 
 STOP_FRAMEWORK=1
 if [ "$1" = "--no-stop-framework" ]; then
@@ -45,7 +47,7 @@ fi
 export RUST_LOG="${RUST_LOG:-info}"
 export HOME="${INKWELL_DIR}"
 
-"${INKWELL_BIN}" --library "${BOOKS_DIR}" "$@" >> "${LOG_FILE}" 2>&1
+"${INKWELL_BIN}" --library "${BOOKS_DIR}" --fonts "${FONTS_DIR}" --state "${STATE_FILE}" "$@" >> "${LOG_FILE}" 2>&1
 EXIT_CODE=$?
 
 restore_framework

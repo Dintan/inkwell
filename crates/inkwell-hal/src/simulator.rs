@@ -75,14 +75,7 @@ impl HardwareBackend for SimulatorHardware {
     }
 }
 
-/// Frame presentation & lifecycle state returned by the simulator event callback.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SimFrameState {
-    pub dirty: bool,
-    pub dark_mode: bool,
-    pub sleeping: bool,
-    pub quit: bool,
-}
+pub use crate::SimFrameState;
 
 /// Aspect-preserving viewport rectangle inside the physical window surface.
 #[derive(Debug, Clone, Copy)]

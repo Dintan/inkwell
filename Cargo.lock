@@ -884,6 +884,8 @@ dependencies = [
  "inkwell-typeset",
  "inkwell-ui",
  "log",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -891,7 +893,6 @@ name = "inkwell-core"
 version = "0.1.0"
 dependencies = [
  "serde",
- "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -901,10 +902,8 @@ dependencies = [
  "anyhow",
  "cssparser",
  "html5ever",
- "inkwell-core",
  "markup5ever_rcdom",
  "roxmltree",
- "thiserror 1.0.69",
  "zip",
 ]
 

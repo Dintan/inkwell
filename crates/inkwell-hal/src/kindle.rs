@@ -365,7 +365,7 @@ mod linux_hal {
         matches_kindle_touch_name, AxisRange, RawInputEvent, TouchCalibration, TouchStateMachine,
         ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_X, ABS_Y, EV_ABS, EV_KEY, KEY_POWER,
     };
-    use crate::simulator::SimFrameState;
+    use crate::SimFrameState;
     use anyhow::{bail, Context, Result};
     use inkwell_core::{DisplayBackend, GrayBuffer, HardwareBackend, InputEvent, Rect, RefreshMode};
     use log::{debug, info, warn};
@@ -1143,7 +1143,7 @@ mod linux_hal {
 
     /// Launch the native Kindle e-ink event loop (`/dev/fb0` + sysfs + `/dev/input/event*`).
     ///
-    /// Mirrors [`crate::simulator::run_simulator`] cleanly: invokes `on_event` once on startup
+    /// Mirrors `simulator::run_simulator` cleanly: invokes `on_event` once on startup
     /// (`None`) and on every recognized touch or power-button [`InputEvent`], manages periodic
     /// `FullGc16` / `PartialGc16` / `FastDu` waveform refreshes, and exits cleanly when
     /// `SimFrameState::quit` is `true`.

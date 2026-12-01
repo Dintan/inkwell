@@ -6,9 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-inkwell-core = { path = "../inkwell-core" }
 anyhow = { workspace = true }
-thiserror = { workspace = true }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 roxmltree = { workspace = true }
 html5ever = "0.27"
