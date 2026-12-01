@@ -237,9 +237,9 @@ where
                 g = 255 - g;
             }
             // 4-bit (16-shade) e-ink quantization: 0, 17, 34, ..., 255.
-            let q = (g >> 4) * 17;
-            // Realistic Carta e-ink contrast floor (deep charcoal black ~18, crisp paper ~250).
-            let luma = 18.0 + ((q as f32) / 255.0) * 232.0;
+            // Preserve smooth 8-bit optical average of 300-PPI 4-bit Floyd-Steinberg dithered pixels
+            // when downscaling to desktop window sizes (re-quantizing after bilinear averaging causes banding).
+            let luma = 18.0 + ((g as f32) / 255.0) * 232.0;
             let r = (luma * r_mul).round().clamp(0.0, 255.0) as u32;
             let gr = (luma * g_mul).round().clamp(0.0, 255.0) as u32;
             let b = (luma * b_mul).round().clamp(0.0, 255.0) as u32;

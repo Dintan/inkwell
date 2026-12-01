@@ -8,6 +8,7 @@ use swash::{Attributes, FontRef, StringId, Style, Weight};
 #[derive(Debug, Default, Clone)]
 struct FontFamilyFaces {
     display_name: String,
+    is_embedded: bool,
     regular: Option<Vec<u8>>,
     italic: Option<Vec<u8>>,
     bold: Option<Vec<u8>>,
@@ -103,22 +104,30 @@ impl FontStore {
                 .and_then(|s| s.to_str())
                 .unwrap_or("Unknown");
             let (family, bold, italic) = inspect_font_metadata(&bytes, stem);
-            self.insert_font(&family, bold, italic, bytes);
+            self.insert_font(&family, bold, italic, bytes, false);
             *loaded += 1;
         }
     }
 
     /// Register embedded fonts extracted from an EPUB's `@font-face` rules.
+    /// Embedded book fonts are kept out of the user's body font picker (`available_families`).
     pub fn register_embedded(&mut self, fonts: &[EmbeddedFont]) {
         for f in fonts {
             if f.bytes.is_empty() {
                 continue;
             }
-            self.insert_font(&f.family, f.bold, f.italic, f.bytes.clone());
+            self.insert_font(&f.family, f.bold, f.italic, f.bytes.clone(), true);
         }
     }
 
-    fn insert_font(&mut self, family: &str, bold: bool, italic: bool, bytes: Vec<u8>) {
+    fn insert_font(
+        &mut self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        bytes: Vec<u8>,
+        is_embedded: bool,
+    ) {
         let key = normalize_family_key(family);
         if key.is_empty() {
             return;
@@ -128,16 +137,21 @@ impl FontStore {
             .entry(key)
             .or_insert_with(|| FontFamilyFaces {
                 display_name: family.trim().to_string(),
+                is_embedded,
                 ..Default::default()
             });
+        if !is_embedded {
+            entry.is_embedded = false;
+        }
         entry.insert(bold, italic, bytes);
     }
 
-    /// Return a sorted list of human-readable font family names available in the store.
+    /// Return a sorted list of user-installed reading font families (excluding book-embedded `@font-face` fonts).
     pub fn available_families(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .families
             .values()
+            .filter(|f| !f.is_embedded)
             .map(|f| f.display_name.clone())
             .collect();
         names.sort();

@@ -253,7 +253,7 @@ pub fn paginate_chapter(
                     font_size_em: None,
                     letter_spacing_em: Some(0.15),
                 }];
-                let laid_out = layout_text_block(
+                let mut laid_out = layout_text_block(
                     &sb_spans,
                     &sb_style,
                     fonts,
@@ -263,6 +263,35 @@ pub fn paginate_chapter(
                     content_w,
                     false,
                 );
+                // If the active body font lacks dingbat glyphs (e.g. ✦ / ❖ -> .notdef glyph_id 0),
+                // fall back cleanly to universal typographic dinkus "*  *  *" so no □ tofu boxes appear.
+                let has_notdef = laid_out
+                    .iter()
+                    .flat_map(|l| l.runs.iter())
+                    .flat_map(|r| r.glyphs.iter())
+                    .any(|g| g.glyph_id == 0);
+                if has_notdef {
+                    let fallback_spans = vec![StyledSpan {
+                        text: "*   *   *".to_string(),
+                        bold: false,
+                        italic: false,
+                        uppercase: false,
+                        small_caps: false,
+                        font_family: None,
+                        font_size_em: None,
+                        letter_spacing_em: Some(0.15),
+                    }];
+                    laid_out = layout_text_block(
+                        &fallback_spans,
+                        &sb_style,
+                        fonts,
+                        settings,
+                        None,
+                        content_x,
+                        content_w,
+                        false,
+                    );
+                }
                 let ascent = base_font_px * 0.80;
                 for line in laid_out {
                     cur_page.lines.push(PositionedLine {
@@ -722,6 +751,9 @@ pub fn render_page(
                     buf.set_pixel(px as u32, py as u32, pixel.0[0]);
                 }
             }
+            let dx = img_item.x.max(0) as u32;
+            let dy = img_item.y.max(0) as u32;
+            buf.dither_4bit_rect(dx, dy, img_item.width, img_item.height);
         }
     }
 
