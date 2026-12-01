@@ -37,7 +37,7 @@ pub mod touch_logic {
 
     /// Known Kindle touchscreen kernel driver name substrings (matched case-insensitively).
     pub const KINDLE_TOUCH_DRIVER_PATTERNS: &[&str] = &[
-        "zforce", "cyttsp", "elan", "goodix", "ft5x", "touch",
+        "pt_mt", "zforce", "cyttsp", "elan", "goodix", "ft5x", "touch",
     ];
 
     /// Returns `true` if a Linux `evdev` device name matches common Kindle touch controllers.
@@ -830,6 +830,7 @@ mod linux_hal {
 
     impl KindleHardware {
         const BRIGHTNESS_CANDIDATES: &'static [&'static str] = &[
+            "/sys/class/backlight/sgm3756/brightness",
             "/sys/class/backlight/max77696-bl/brightness",
             "/sys/class/backlight/mxc_msp430.0/brightness",
             "/sys/class/backlight/bl/brightness",
@@ -841,6 +842,7 @@ mod linux_hal {
         ];
 
         const BATTERY_CANDIDATES: &'static [&'static str] = &[
+            "/sys/class/power_supply/bd71828_bat/capacity",
             "/sys/class/power_supply/max77696-battery/capacity",
             "/sys/class/power_supply/bd71827_bat/capacity",
             "/sys/class/power_supply/battery/capacity",
