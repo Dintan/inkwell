@@ -21,12 +21,19 @@ pub struct CssDecl {
     pub margin_bottom_em: Option<f32>,
     pub margin_left_em: Option<f32>,
     pub margin_right_em: Option<f32>,
+    pub padding_top_em: Option<f32>,
+    pub padding_bottom_em: Option<f32>,
+    pub padding_left_em: Option<f32>,
+    pub padding_right_em: Option<f32>,
+    pub border_bottom: Option<bool>,
     pub font_family: Option<String>,
     pub font_size_em: Option<f32>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub uppercase: Option<bool>,
     pub small_caps: Option<bool>,
+    pub underline: Option<bool>,
+    pub strikethrough: Option<bool>,
     pub letter_spacing_em: Option<f32>,
 }
 
@@ -50,6 +57,21 @@ impl CssDecl {
         if other.margin_right_em.is_some() {
             self.margin_right_em = other.margin_right_em;
         }
+        if other.padding_top_em.is_some() {
+            self.padding_top_em = other.padding_top_em;
+        }
+        if other.padding_bottom_em.is_some() {
+            self.padding_bottom_em = other.padding_bottom_em;
+        }
+        if other.padding_left_em.is_some() {
+            self.padding_left_em = other.padding_left_em;
+        }
+        if other.padding_right_em.is_some() {
+            self.padding_right_em = other.padding_right_em;
+        }
+        if other.border_bottom.is_some() {
+            self.border_bottom = other.border_bottom;
+        }
         if other.font_family.is_some() {
             self.font_family = other.font_family.clone();
         }
@@ -67,6 +89,12 @@ impl CssDecl {
         }
         if other.small_caps.is_some() {
             self.small_caps = other.small_caps;
+        }
+        if other.underline.is_some() {
+            self.underline = other.underline;
+        }
+        if other.strikethrough.is_some() {
+            self.strikethrough = other.strikethrough;
         }
         if other.letter_spacing_em.is_some() {
             self.letter_spacing_em = other.letter_spacing_em;
@@ -91,6 +119,18 @@ impl CssDecl {
         }
         if let Some(v) = self.margin_right_em {
             style.margin_right_em = v;
+        }
+        if let Some(v) = self.padding_top_em {
+            style.margin_top_em += v.max(0.0);
+        }
+        if let Some(v) = self.padding_bottom_em {
+            style.margin_bottom_em += v.max(0.0);
+        }
+        if let Some(v) = self.padding_left_em {
+            style.margin_left_em += v.max(0.0);
+        }
+        if let Some(v) = self.padding_right_em {
+            style.margin_right_em += v.max(0.0);
         }
         if let Some(ref f) = self.font_family {
             style.font_family = Some(f.clone());
@@ -365,32 +405,32 @@ fn parse_declaration_block(parser: &mut Parser<'_, '_>) -> CssDecl {
                 }
             }
             "text-indent" => {
-                if let Some(v) = vals.first().and_then(|s| parse_length_em(s)) {
+                if let Some(v) = vals.first().and_then(|s| parse_box_length_em(s)) {
                     decl.text_indent_em = Some(v);
                 }
             }
             "margin-top" => {
-                if let Some(v) = vals.first().and_then(|s| parse_length_em(s)) {
+                if let Some(v) = vals.first().and_then(|s| parse_box_length_em(s)) {
                     decl.margin_top_em = Some(v);
                 }
             }
             "margin-bottom" => {
-                if let Some(v) = vals.first().and_then(|s| parse_length_em(s)) {
+                if let Some(v) = vals.first().and_then(|s| parse_box_length_em(s)) {
                     decl.margin_bottom_em = Some(v);
                 }
             }
             "margin-left" => {
-                if let Some(v) = vals.first().and_then(|s| parse_length_em(s)) {
+                if let Some(v) = vals.first().and_then(|s| parse_box_length_em(s)) {
                     decl.margin_left_em = Some(v);
                 }
             }
             "margin-right" => {
-                if let Some(v) = vals.first().and_then(|s| parse_length_em(s)) {
+                if let Some(v) = vals.first().and_then(|s| parse_box_length_em(s)) {
                     decl.margin_right_em = Some(v);
                 }
             }
             "margin" => {
-                let nums: Vec<Option<f32>> = vals.iter().map(|s| parse_length_em(s)).collect();
+                let nums: Vec<Option<f32>> = vals.iter().map(|s| parse_box_length_em(s)).collect();
                 match nums.as_slice() {
                     [Some(all)] => {
                         decl.margin_top_em = Some(*all);
@@ -437,6 +477,94 @@ fn parse_declaration_block(parser: &mut Parser<'_, '_>) -> CssDecl {
                     _ => {}
                 }
             }
+            "padding-top" => {
+                if let Some(v) = vals.first().and_then(|s| parse_box_length_em(s)) {
+                    decl.padding_top_em = Some(v);
+                }
+            }
+            "padding-bottom" => {
+                if let Some(v) = vals.first().and_then(|s| parse_box_length_em(s)) {
+                    decl.padding_bottom_em = Some(v);
+                }
+            }
+            "padding-left" => {
+                if let Some(v) = vals.first().and_then(|s| parse_box_length_em(s)) {
+                    decl.padding_left_em = Some(v);
+                }
+            }
+            "padding-right" => {
+                if let Some(v) = vals.first().and_then(|s| parse_box_length_em(s)) {
+                    decl.padding_right_em = Some(v);
+                }
+            }
+            "padding" => {
+                let nums: Vec<Option<f32>> = vals.iter().map(|s| parse_box_length_em(s)).collect();
+                match nums.as_slice() {
+                    [Some(all)] => {
+                        decl.padding_top_em = Some(*all);
+                        decl.padding_right_em = Some(*all);
+                        decl.padding_bottom_em = Some(*all);
+                        decl.padding_left_em = Some(*all);
+                    }
+                    [v_tb, v_lr] => {
+                        if let Some(tb) = v_tb {
+                            decl.padding_top_em = Some(*tb);
+                            decl.padding_bottom_em = Some(*tb);
+                        }
+                        if let Some(lr) = v_lr {
+                            decl.padding_left_em = Some(*lr);
+                            decl.padding_right_em = Some(*lr);
+                        }
+                    }
+                    [v_t, v_lr, v_b] => {
+                        if let Some(t) = v_t {
+                            decl.padding_top_em = Some(*t);
+                        }
+                        if let Some(lr) = v_lr {
+                            decl.padding_left_em = Some(*lr);
+                            decl.padding_right_em = Some(*lr);
+                        }
+                        if let Some(b) = v_b {
+                            decl.padding_bottom_em = Some(*b);
+                        }
+                    }
+                    [v_t, v_r, v_b, v_l, ..] => {
+                        if let Some(t) = v_t {
+                            decl.padding_top_em = Some(*t);
+                        }
+                        if let Some(r) = v_r {
+                            decl.padding_right_em = Some(*r);
+                        }
+                        if let Some(b) = v_b {
+                            decl.padding_bottom_em = Some(*b);
+                        }
+                        if let Some(l) = v_l {
+                            decl.padding_left_em = Some(*l);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "border-bottom-style" => {
+                if let Some(first) = vals.first() {
+                    let lower = first.to_ascii_lowercase();
+                    if matches!(lower.as_str(), "solid" | "double" | "dashed" | "dotted") {
+                        decl.border_bottom = Some(true);
+                    } else if lower == "none" {
+                        decl.border_bottom = Some(false);
+                    }
+                }
+            }
+            "border-bottom" => {
+                if vals.iter().any(|v| {
+                    matches!(
+                        v.to_ascii_lowercase().as_str(),
+                        "solid" | "double" | "dashed" | "dotted"
+                    )
+                }) {
+                    decl.border_bottom = Some(true);
+                }
+            }
             "font-family" => {
                 if let Some(f) = extract_font_family(&vals) {
                     decl.font_family = Some(f);
@@ -474,6 +602,19 @@ fn parse_declaration_block(parser: &mut Parser<'_, '_>) -> CssDecl {
                         decl.uppercase = Some(true);
                     } else if lower == "none" {
                         decl.uppercase = Some(false);
+                    }
+                }
+            }
+            "text-decoration" | "text-decoration-line" => {
+                for v in &vals {
+                    let lower = v.to_ascii_lowercase();
+                    if lower == "underline" {
+                        decl.underline = Some(true);
+                    } else if lower == "line-through" {
+                        decl.strikethrough = Some(true);
+                    } else if lower == "none" {
+                        decl.underline = Some(false);
+                        decl.strikethrough = Some(false);
                     }
                 }
             }
@@ -636,6 +777,16 @@ fn parse_font_style(vals: &[String]) -> Option<bool> {
         "normal" => Some(false),
         _ => None,
     }
+}
+
+/// Parse box/spacing lengths (`margin-*`, `padding-*`, `text-indent`) into `em` units.
+/// Percentages are scaled against a ~30em e-ink reading measure (`5%` -> `1.5em`).
+fn parse_box_length_em(s: &str) -> Option<f32> {
+    let s = s.trim().to_ascii_lowercase();
+    if let Some(num) = s.strip_suffix('%') {
+        return num.parse::<f32>().ok().map(|pct| (pct * 0.30).clamp(-10.0, 10.0));
+    }
+    parse_length_em(&s)
 }
 
 fn parse_length_em(s: &str) -> Option<f32> {

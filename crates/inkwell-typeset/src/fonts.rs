@@ -167,11 +167,44 @@ impl FontStore {
         bold: bool,
         italic: bool,
     ) -> Option<&[u8]> {
+        self.resolve_for_text(preferred, fallback_body, bold, italic, None)
+    }
+
+    /// Resolve font bytes strictly from `preferred` ONLY if it covers every glyph in `text`.
+    pub fn resolve_exact_for_text(
+        &self,
+        preferred: &str,
+        bold: bool,
+        italic: bool,
+        text: &str,
+    ) -> Option<&[u8]> {
+        let key = normalize_family_key(preferred);
+        let fam = self.families.get(&key)?;
+        let bytes = fam.resolve(bold, italic)?;
+        if font_covers_text(bytes, text) {
+            Some(bytes)
+        } else {
+            None
+        }
+    }
+
+    /// Resolve font bytes, checking that `preferred` actually contains glyphs for `sample_text`
+    /// (prevents `.notdef` tofu boxes on subsetted KFX->EPUB embedded fonts like Shogun's Majesty).
+    pub fn resolve_for_text(
+        &self,
+        preferred: Option<&str>,
+        fallback_body: &str,
+        bold: bool,
+        italic: bool,
+        sample_text: Option<&str>,
+    ) -> Option<&[u8]> {
         if let Some(pref) = preferred {
             let key = normalize_family_key(pref);
             if let Some(fam) = self.families.get(&key) {
                 if let Some(bytes) = fam.resolve(bold, italic) {
-                    return Some(bytes);
+                    if sample_text.map_or(true, |t| font_covers_text(bytes, t)) {
+                        return Some(bytes);
+                    }
                 }
             }
         }
@@ -188,6 +221,23 @@ impl FontStore {
             .values()
             .find_map(|fam| fam.resolve(bold, italic))
     }
+}
+
+/// Returns `true` if every non-whitespace character in `text` maps to a non-zero glyph in `bytes`.
+fn font_covers_text(bytes: &[u8], text: &str) -> bool {
+    let Some(font) = FontRef::from_index(bytes, 0) else {
+        return false;
+    };
+    let charmap = font.charmap();
+    for ch in text.chars() {
+        if ch.is_whitespace() || ch.is_control() || ch == '\u{00AD}' {
+            continue;
+        }
+        if charmap.map(ch) == 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Normalize a font family name for fuzzy matching:

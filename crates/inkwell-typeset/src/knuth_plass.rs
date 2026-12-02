@@ -1,7 +1,6 @@
-//! Knuth-Plass optimal paragraph line-breaking algorithm with TeX hyphenation (EN / ES / DE).
-//!
-//! Uses dynamic programming over boxes, glues, and penalties to minimize total line demerits
-//! across an entire paragraph, eliminating uneven inter-word spacing and typographic rivers.
+//! Knuth-Plass optimal paragraph line-breaking algorithm with TeX hyphenation (EN / ES / DE),
+//! Hermann Zapf `hz`-program horizontal micro-expansion (±2.0%), ladder elimination,
+//! runt elimination, and 2D typographic river avoidance.
 
 use hyphenation::{Hyphenator, Language, Load, Standard};
 
@@ -11,10 +10,24 @@ pub const INF_PENALTY: f32 = 10_000.0;
 pub const FORCED_BREAK_PENALTY: f32 = -10_000.0;
 /// Standard hyphenation penalty.
 pub const HYPHEN_PENALTY: f32 = 50.0;
-/// Demerits added when two consecutive lines end with a flagged penalty (hyphen).
-const FLAGGED_DEMERITS: f32 = 3000.0;
+
+/// Demerits added when 2 consecutive lines end with a hyphen (ladder).
+const LADDER_DEMERITS_2: f64 = 6_000.0;
+/// Massive demerits added when 3+ consecutive lines end with a hyphen.
+const LADDER_DEMERITS_3: f64 = 25_000.0;
 /// Demerits added when adjacent lines differ by more than 1 fitness class.
-const FITNESS_DEMERITS: f32 = 3000.0;
+const FITNESS_DEMERITS: f64 = 3_000.0;
+/// Demerits added when a multi-line paragraph ends with a lonely short runt (< 18% of line width).
+const RUNT_DEMERITS: f64 = 16_000.0;
+/// Demerits per excess vertically aligned inter-word space pair (typographic river).
+const RIVER_DEMERITS: f64 = 2_800.0;
+
+/// Hermann Zapf `hz`-program bounds (±2.0% horizontal micro-scaling).
+const HZ_MIN_SCALE_X: f32 = 0.980;
+const HZ_MAX_SCALE_X: f32 = 1.020;
+/// Trigger thresholds for `hz` micro-expansion on justified lines.
+const HZ_STRETCH_TRIGGER: f32 = 1.38;
+const HZ_SHRINK_TRIGGER: f32 = 0.78;
 
 /// An atomic item in a Knuth-Plass paragraph stream.
 #[derive(Debug, Clone)]
@@ -49,6 +62,8 @@ pub struct LineBreak {
     pub end_item: usize,
     /// Glue adjustment ratio `r` for this line (0.0 for ragged/unjustified or exact fit).
     pub adjustment_ratio: f32,
+    /// Hermann Zapf `hz` horizontal glyph scaling factor (`0.980..=1.020`, `1.0` when neutral).
+    pub scale_x: f32,
     /// If the line broke at a hyphenation penalty, the hyphen fragment index to render.
     pub hyphen_fragment_idx: Option<usize>,
 }
@@ -122,13 +137,29 @@ pub fn break_lines<F>(items: &[KpItem], line_width_for: F, justify: bool) -> Vec
 where
     F: Fn(usize) -> f32,
 {
+    break_lines_with_em(items, line_width_for, justify, 34.0)
+}
+
+/// Run the Knuth-Plass optimal line-breaking algorithm with an explicit `em_px` size
+/// for 2D typographic river detection (±0.35em vertical space alignment tolerance).
+pub fn break_lines_with_em<F>(
+    items: &[KpItem],
+    line_width_for: F,
+    justify: bool,
+    em_px: f32,
+) -> Vec<LineBreak>
+where
+    F: Fn(usize) -> f32,
+{
     if items.is_empty() {
         return Vec::new();
     }
 
     // Multi-pass tolerance: tight -> normal -> loose -> emergency
     for &tolerance in &[1.5_f32, 3.0_f32, 8.0_f32, 24.0_f32] {
-        if let Some(breaks) = knuth_plass_pass(items, &line_width_for, tolerance, justify) {
+        if let Some(breaks) =
+            knuth_plass_pass(items, &line_width_for, tolerance, justify, em_px.max(8.0))
+        {
             return breaks;
         }
     }
@@ -149,17 +180,123 @@ struct ActiveNode {
     demerits: f64,
     /// Adjustment ratio used on the line ending at this node.
     ratio: f32,
+    /// Hermann Zapf `hz` horizontal scale used on the line ending at this node.
+    scale_x: f32,
     /// Cumulative sums at the start of the NEXT line (after skipping trailing glue/penalties).
     next_start_item: usize,
-    cum_w: f32,
+    cum_box_w: f32,
+    cum_glue_w: f32,
     cum_y: f32,
     cum_z: f32,
     /// Index into `nodes` arena of the previous breakpoint.
     prev: Option<usize>,
-    /// Whether this breakpoint was a flagged penalty.
+    /// Whether this breakpoint was a flagged penalty (hyphen).
     flagged: bool,
+    /// Count of consecutive hyphenated lines ending at this node.
+    consecutive_hyphens: u8,
     /// Hyphen fragment index if broken at a hyphen penalty.
     hyphen_fragment_idx: Option<usize>,
+    /// Inter-word space center X-positions on this line (for 2D river avoidance).
+    space_xs: Vec<f32>,
+}
+
+/// Compute Hermann Zapf `hz` micro-expansion scale (`0.980..=1.020`) and resulting glue ratio
+/// for a justified line when word gaps would stretch > 1.38x or compress < 0.78x.
+#[inline]
+fn compute_hz_scaling(
+    box_w: f32,
+    nat_glue_w: f32,
+    actual_y: f32,
+    actual_z: f32,
+    line_w: f32,
+    allow_hz: bool,
+) -> (f32, f32) {
+    let mut scale_x = 1.0_f32;
+    if allow_hz && nat_glue_w > 0.5 && box_w > 1.0 {
+        let space_factor = (line_w - box_w) / nat_glue_w;
+        if space_factor > HZ_STRETCH_TRIGGER {
+            let desired_box_w = line_w - nat_glue_w * HZ_STRETCH_TRIGGER;
+            scale_x = (desired_box_w / box_w).clamp(1.0, HZ_MAX_SCALE_X);
+        } else if space_factor < HZ_SHRINK_TRIGGER {
+            let desired_box_w = line_w - nat_glue_w * HZ_SHRINK_TRIGGER;
+            scale_x = (desired_box_w / box_w).clamp(HZ_MIN_SCALE_X, 1.0);
+        }
+    }
+
+    let actual_w = box_w * scale_x + nat_glue_w;
+    let ratio = if actual_w < line_w {
+        if actual_y > 0.0001 {
+            (line_w - actual_w) / actual_y
+        } else {
+            10_000.0
+        }
+    } else if actual_w > line_w {
+        if actual_z > 0.0001 {
+            (line_w - actual_w) / actual_z
+        } else {
+            -10_000.0
+        }
+    } else {
+        0.0
+    };
+
+    (scale_x, ratio)
+}
+
+/// Compute center X-positions of all inter-word glues on a candidate line.
+fn compute_line_space_xs(
+    items: &[KpItem],
+    start: usize,
+    end: usize,
+    ratio: f32,
+    scale_x: f32,
+) -> Vec<f32> {
+    let mut xs = Vec::new();
+    let mut pen_x = 0.0_f32;
+    for item in &items[start..end] {
+        match *item {
+            KpItem::Box { width, .. } => {
+                pen_x += width * scale_x;
+            }
+            KpItem::Glue {
+                width,
+                stretch,
+                shrink,
+            } => {
+                if width > 0.5 {
+                    let adj = if ratio >= 0.0 {
+                        width + ratio * stretch
+                    } else {
+                        (width + ratio * shrink).max(width * 0.5)
+                    };
+                    xs.push(pen_x + adj * 0.5);
+                    pen_x += adj;
+                }
+            }
+            KpItem::Penalty { .. } => {}
+        }
+    }
+    xs
+}
+
+/// Count how many inter-word spaces on `cur_xs` vertically align with `prev_xs` within `tol`.
+#[inline]
+fn count_river_alignments(prev_xs: &[f32], cur_xs: &[f32], tol: f32) -> usize {
+    if prev_xs.is_empty() || cur_xs.is_empty() {
+        return 0;
+    }
+    let mut count = 0usize;
+    let mut j = 0usize;
+    for &px in prev_xs {
+        while j < cur_xs.len() && cur_xs[j] < px - tol {
+            j += 1;
+        }
+        if j < cur_xs.len() && (cur_xs[j] - px).abs() <= tol {
+            count += 1;
+            j += 1;
+        }
+    }
+    count
 }
 
 fn knuth_plass_pass<F>(
@@ -167,34 +304,39 @@ fn knuth_plass_pass<F>(
     line_width_for: &F,
     tolerance: f32,
     justify: bool,
+    em_px: f32,
 ) -> Option<Vec<LineBreak>>
 where
     F: Fn(usize) -> f32,
 {
     let n = items.len();
-    // Precompute prefix sums of width (w), stretch (y), shrink (z)
-    let mut prefix_w = vec![0.0_f32; n + 1];
+    // Precompute prefix sums of box width, glue width, stretch (y), and shrink (z)
+    let mut prefix_box_w = vec![0.0_f32; n + 1];
+    let mut prefix_glue_w = vec![0.0_f32; n + 1];
     let mut prefix_y = vec![0.0_f32; n + 1];
     let mut prefix_z = vec![0.0_f32; n + 1];
 
     for (i, item) in items.iter().enumerate() {
-        prefix_w[i + 1] = prefix_w[i];
+        prefix_box_w[i + 1] = prefix_box_w[i];
+        prefix_glue_w[i + 1] = prefix_glue_w[i];
         prefix_y[i + 1] = prefix_y[i];
         prefix_z[i + 1] = prefix_z[i];
         match *item {
-            KpItem::Box { width, .. } => prefix_w[i + 1] += width,
+            KpItem::Box { width, .. } => prefix_box_w[i + 1] += width,
             KpItem::Glue {
                 width,
                 stretch,
                 shrink,
             } => {
-                prefix_w[i + 1] += width;
+                prefix_glue_w[i + 1] += width;
                 prefix_y[i + 1] += stretch;
                 prefix_z[i + 1] += shrink;
             }
             KpItem::Penalty { .. } => {}
         }
     }
+
+    let river_tol = 0.35 * em_px;
 
     let mut nodes: Vec<ActiveNode> = Vec::with_capacity(64);
     nodes.push(ActiveNode {
@@ -203,13 +345,17 @@ where
         fitness: 1,
         demerits: 0.0,
         ratio: 0.0,
+        scale_x: 1.0,
         next_start_item: 0,
-        cum_w: 0.0,
+        cum_box_w: 0.0,
+        cum_glue_w: 0.0,
         cum_y: 0.0,
         cum_z: 0.0,
         prev: None,
         flagged: false,
+        consecutive_hyphens: 0,
         hyphen_fragment_idx: None,
+        space_xs: Vec::new(),
     });
     let mut active: Vec<usize> = vec![0];
 
@@ -234,48 +380,41 @@ where
             _ => (0.0, 0.0, false, None),
         };
 
+        let is_forced = pen_val <= FORCED_BREAK_PENALTY;
+        let allow_hz = justify && !is_forced;
+
         let mut next_active = Vec::with_capacity(active.len());
-        // Best candidate per fitness class (0..4) for this breakpoint `i`
-        let mut best_for_class: [Option<(f64, usize, f32, usize)>; 4] = [None; 4];
+        // Best candidate per fitness class (0..4) for this breakpoint `i`:
+        // (total_demerits, prev_idx, effective_ratio, scale_x, line_num, consec_hyphens, space_xs)
+        let mut best_for_class: [Option<(f64, usize, f32, f32, usize, u8, Vec<f32>)>; 4] =
+            [None, None, None, None];
 
         for &a_idx in &active {
             let a = &nodes[a_idx];
             let line_w = line_width_for(a.line);
-            let actual_w = (prefix_w[i] - a.cum_w) + pen_width;
+            let box_w = (prefix_box_w[i] - a.cum_box_w) + pen_width;
+            let nat_glue_w = prefix_glue_w[i] - a.cum_glue_w;
             let actual_y = prefix_y[i] - a.cum_y;
             let actual_z = prefix_z[i] - a.cum_z;
 
-            let ratio = if actual_w < line_w {
-                if actual_y > 0.0001 {
-                    (line_w - actual_w) / actual_y
-                } else {
-                    10_000.0
-                }
-            } else if actual_w > line_w {
-                if actual_z > 0.0001 {
-                    (line_w - actual_w) / actual_z
-                } else {
-                    -10_000.0
-                }
-            } else {
-                0.0
-            };
+            let (scale_x, ratio) =
+                compute_hz_scaling(box_w, nat_glue_w, actual_y, actual_z, line_w, allow_hz);
 
-            // Deactivate if line is already too tight or this is a forced break
-            if ratio >= -1.0 && pen_val > FORCED_BREAK_PENALTY {
+            // Keep node active if line is not yet too tight (even with max hz compression)
+            if ratio >= -1.0 && !is_forced {
                 next_active.push(a_idx);
             }
 
-            // Check feasibility
+            let actual_w = box_w * scale_x + nat_glue_w;
             let feasible = (ratio >= -1.0 && ratio <= tolerance)
-                || (pen_val <= FORCED_BREAK_PENALTY && ratio >= -1.0 && actual_w <= line_w + actual_z + 1.0);
+                || (is_forced && ratio >= -1.0 && actual_w <= line_w + actual_z + 1.0);
 
             if feasible {
                 let badness = 100.0 * ratio.abs().powi(3);
                 let mut d: f64 = if pen_val >= 0.0 {
                     let t = 1.0 + badness as f64 + pen_val as f64;
                     t * t
-                } else if pen_val > FORCED_BREAK_PENALTY {
+                } else if !is_forced {
                     let t = 1.0 + badness as f64;
                     t * t - (pen_val as f64) * (pen_val as f64)
                 } else {
@@ -283,8 +422,24 @@ where
                     t * t
                 };
 
+                // Slight preference for neutral scale_x == 1.0 so hz only engages when needed
+                if (scale_x - 1.0).abs() > 0.0005 {
+                    let pct = ((scale_x - 1.0) * 100.0) as f64;
+                    d += pct * pct * 12.0;
+                }
+
+                // 1. Ladder elimination: heavy demerits for 2+ consecutive hyphenated lines
                 if pen_flagged && a.flagged {
-                    d += FLAGGED_DEMERITS as f64;
+                    if a.consecutive_hyphens >= 2 {
+                        d += LADDER_DEMERITS_3;
+                    } else {
+                        d += LADDER_DEMERITS_2;
+                    }
+                }
+
+                // 2. Runt elimination: penalize lonely short last-line words (< 18% of line width)
+                if is_forced && a.line >= 1 && actual_w > 0.0 && actual_w < line_w * 0.18 {
+                    d += RUNT_DEMERITS;
                 }
 
                 let fitness: u8 = if ratio < -0.5 {
@@ -298,18 +453,45 @@ where
                 };
 
                 if (fitness as i16 - a.fitness as i16).abs() > 1 {
-                    d += FITNESS_DEMERITS as f64;
+                    d += FITNESS_DEMERITS;
+                }
+
+                let effective_ratio = if justify && !is_forced {
+                    ratio.clamp(-1.0, tolerance)
+                } else {
+                    0.0
+                };
+
+                // 3. River avoidance: track inter-word space X-positions from previous line
+                let cur_space_xs = if justify && !is_forced {
+                    compute_line_space_xs(items, a.next_start_item, i, effective_ratio, scale_x)
+                } else {
+                    Vec::new()
+                };
+                if !a.space_xs.is_empty() && !cur_space_xs.is_empty() {
+                    let aligned = count_river_alignments(&a.space_xs, &cur_space_xs, river_tol);
+                    if aligned >= 2 {
+                        d += RIVER_DEMERITS * (aligned - 1) as f64;
+                    }
                 }
 
                 let total_d = a.demerits + d;
                 let slot = &mut best_for_class[fitness as usize];
-                if slot.is_none() || total_d < slot.unwrap().0 {
-                    let effective_ratio = if justify && pen_val > FORCED_BREAK_PENALTY {
-                        ratio.clamp(-1.0, tolerance)
+                if slot.as_ref().map_or(true, |best| total_d < best.0) {
+                    let consec_hyphens = if pen_flagged {
+                        a.consecutive_hyphens.saturating_add(1)
                     } else {
-                        0.0
+                        0
                     };
-                    *slot = Some((total_d, a_idx, effective_ratio, a.line + 1));
+                    *slot = Some((
+                        total_d,
+                        a_idx,
+                        effective_ratio,
+                        scale_x,
+                        a.line + 1,
+                        consec_hyphens,
+                        cur_space_xs,
+                    ));
                 }
             }
         }
@@ -327,7 +509,9 @@ where
         }
 
         for (fitness, cand) in best_for_class.into_iter().enumerate() {
-            if let Some((total_d, prev_idx, ratio, line_num)) = cand {
+            if let Some((total_d, prev_idx, ratio, scale_x, line_num, consec_hyphens, space_xs)) =
+                cand
+            {
                 let new_idx = nodes.len();
                 nodes.push(ActiveNode {
                     item_idx: i,
@@ -335,13 +519,17 @@ where
                     fitness: fitness as u8,
                     demerits: total_d,
                     ratio,
+                    scale_x,
                     next_start_item: next_start,
-                    cum_w: prefix_w[next_start],
+                    cum_box_w: prefix_box_w[next_start],
+                    cum_glue_w: prefix_glue_w[next_start],
                     cum_y: prefix_y[next_start],
                     cum_z: prefix_z[next_start],
                     prev: Some(prev_idx),
                     flagged: pen_flagged,
+                    consecutive_hyphens: consec_hyphens,
                     hyphen_fragment_idx: pen_hyphen,
+                    space_xs,
                 });
                 next_active.push(new_idx);
             }
@@ -374,6 +562,7 @@ where
             start_item: prev.next_start_item,
             end_item: node.item_idx,
             adjustment_ratio: node.ratio,
+            scale_x: node.scale_x,
             hyphen_fragment_idx: node.hyphen_fragment_idx,
         });
         cur = prev_idx;
@@ -417,6 +606,7 @@ where
                             start_item: line_start,
                             end_item: b_idx,
                             adjustment_ratio: 0.0,
+                            scale_x: 1.0,
                             hyphen_fragment_idx: hyp,
                         });
                         line_start = b_idx + 1;
@@ -443,6 +633,7 @@ where
                             start_item: line_start,
                             end_item: i,
                             adjustment_ratio: 0.0,
+                            scale_x: 1.0,
                             hyphen_fragment_idx,
                         });
                         line_start = i + 1;
@@ -462,6 +653,7 @@ where
                 start_item: line_start,
                 end_item: n - 1,
                 adjustment_ratio: 0.0,
+                scale_x: 1.0,
                 hyphen_fragment_idx: None,
             });
             break;

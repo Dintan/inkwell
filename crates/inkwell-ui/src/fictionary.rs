@@ -1,8 +1,9 @@
 //! Auto-Switching SQLite FTS5 Fictionary Lookup and Brutalist × Bauhaus dictionary card.
 
 use crate::draw::{
-    draw_bauhaus_close_icon, draw_hline, draw_ui_text, draw_ui_text_centered, draw_vline,
-    fill_rect, measure_ui_text, stroke_rect, wrap_ui_text, UiFont,
+    draw_bauhaus_close_icon, draw_hline, draw_ui_text, draw_ui_text_bold, draw_ui_text_centered,
+    draw_ui_text_right, draw_vline, fill_rect, fill_rounded_rect, measure_ui_text, stroke_rect,
+    stroke_rounded_rect, wrap_ui_text, UiFont,
 };
 use anyhow::{Context, Result};
 use inkwell_core::GrayBuffer;
@@ -277,6 +278,91 @@ pub fn render_fictionary_card(
     }
 }
 
+/// Render a crisp top-rounded bottom footnote popup card with wrapped body text and dismiss hint.
+/// Uses the same bounding geometry as `render_fictionary_card`, so `hit_test_dismiss` applies directly.
+pub fn render_footnote_card(
+    buf: &mut GrayBuffer,
+    title: &str,
+    body: &str,
+    font: Option<&UiFont>,
+) {
+    let w = buf.width as i32;
+    let h = buf.height as i32;
+    let card_x = CARD_MARGIN_X;
+    let card_w = w - 2 * CARD_MARGIN_X;
+    let card_y = h - CARD_MARGIN_BOTTOM - CARD_H;
+    let header_h = 56;
+    let radius = 20.0;
+
+    // Soft rounded paper card + crisp border
+    fill_rounded_rect(
+        buf,
+        card_x as f32,
+        card_y as f32,
+        card_w as f32,
+        CARD_H as f32,
+        radius,
+        255,
+    );
+    stroke_rounded_rect(
+        buf,
+        card_x as f32,
+        card_y as f32,
+        card_w as f32,
+        CARD_H as f32,
+        radius,
+        2.0,
+        140,
+    );
+
+    // Subtle header divider
+    draw_hline(buf, card_x + 20, card_y + header_h, card_w - 40, 1, 220);
+
+    // Close icon on top-right
+    let close_cx = (card_x + card_w - header_h / 2) as f32;
+    let close_cy = (card_y + header_h / 2) as f32;
+    draw_bauhaus_close_icon(buf, close_cx, close_cy, 10.0, 2.4, 40);
+
+    let inner_x = card_x + 24;
+    let inner_w = card_w - 48;
+    let title_max_w = (card_w - header_h - 36).max(80);
+    let display_title = if title.trim().is_empty() {
+        "Footnote"
+    } else {
+        title.trim()
+    };
+    draw_ui_text_bold(
+        buf,
+        font,
+        display_title,
+        inner_x,
+        card_y + (header_h - 22) / 2,
+        22.0,
+        16,
+        Some(title_max_w),
+    );
+
+    // Wrapped footnote body (up to 4 lines)
+    let lines = wrap_ui_text(font, body.trim(), 21.0, inner_w, 4);
+    let mut ly = card_y + header_h + 16;
+    for line in &lines {
+        draw_ui_text(buf, font, line, inner_x, ly, 21.0, 28, Some(inner_w));
+        ly += 33;
+    }
+
+    // Subtle dismiss hint along bottom-right
+    draw_ui_text_right(
+        buf,
+        font,
+        "Tap outside to dismiss",
+        card_x + card_w - 24,
+        card_y + CARD_H - 30,
+        16.0,
+        118,
+        None,
+    );
+}
+
 /// Returns `true` if a tap at `(x, y)` should dismiss the Fictionary card (close button or outside card).
 pub fn hit_test_dismiss(width: u32, height: u32, x: u32, y: u32) -> bool {
     let w = width as i32;
@@ -324,5 +410,13 @@ mod tests {
         // FTS5 prefix match works
         let fts = db.lookup("Ciel", Some("Sun Eater")).unwrap();
         assert_eq!(fts.term, "Cielcin");
+    }
+
+    #[test]
+    fn footnote_card_renders_and_dismisses() {
+        let mut buf = GrayBuffer::new(1072, 1448, 255);
+        render_footnote_card(&mut buf, "Footnote 1", "See Appendix A for historical dates.", None);
+        assert!(hit_test_dismiss(1072, 1448, 100, 100));
+        assert!(!hit_test_dismiss(1072, 1448, 300, 1300));
     }
 }

@@ -7,18 +7,20 @@
 /// Kept platform-independent so all calibration and gesture logic is unit-testable on
 /// Windows/macOS as well as Linux/Kindle.
 pub mod touch_logic {
-    use inkwell_core::InputEvent;
+    use inkwell_core::{InputEvent, Rect};
 
     // Linux input_event types (<linux/input-event-codes.h>).
     pub const EV_SYN: u16 = 0x00;
     pub const EV_KEY: u16 = 0x01;
     pub const EV_ABS: u16 = 0x03;
+    pub const EV_SW: u16 = 0x05;
 
     // Synchronization codes.
     pub const SYN_REPORT: u16 = 0x00;
     pub const SYN_MT_REPORT: u16 = 0x02;
 
-    // Key / button codes.
+    // Switch & key / button codes.
+    pub const SW_LID: u16 = 0x00;
     pub const KEY_POWER: u16 = 116;
     pub const BTN_TOUCH: u16 = 0x14a;
 
@@ -117,59 +119,89 @@ pub mod touch_logic {
     #[derive(Debug, Clone)]
     pub struct TouchStateMachine {
         calibration: TouchCalibration,
+        landscape: bool,
         active_slot: i32,
         seen_mt_tracking: bool,
 
         // Pending values accumulated before SYN_REPORT.
         pending_mt_down: Option<bool>,
+        pending_mt1_down: Option<bool>,
         pending_st_down: Option<bool>,
         pending_mt_x: Option<i32>,
         pending_mt_y: Option<i32>,
+        pending_mt1_x: Option<i32>,
+        pending_mt1_y: Option<i32>,
         pending_st_x: Option<i32>,
         pending_st_y: Option<i32>,
 
         // Last raw coordinates (for events that only update one axis).
         last_raw_x: i32,
         last_raw_y: i32,
+        last_raw1_x: i32,
+        last_raw1_y: i32,
 
-        // Active finger gesture state.
+        // Active finger gesture state (slot 0 + slot 1 pinch-to-zoom).
         touching: bool,
+        slot1_down: bool,
         start_x: u32,
         start_y: u32,
         cur_x: u32,
         cur_y: u32,
+        slot1_x: u32,
+        slot1_y: u32,
         start_time_ms: u64,
         max_move_sq: i64,
         long_press_fired: bool,
+        pinch_active: bool,
+        pinch_suppress_single: bool,
+        pinch_start_dist: f32,
+        pinch_last_dist: f32,
     }
 
     impl TouchStateMachine {
         pub fn new(calibration: TouchCalibration) -> Self {
             Self {
                 calibration,
+                landscape: false,
                 active_slot: 0,
                 seen_mt_tracking: false,
                 pending_mt_down: None,
+                pending_mt1_down: None,
                 pending_st_down: None,
                 pending_mt_x: None,
                 pending_mt_y: None,
+                pending_mt1_x: None,
+                pending_mt1_y: None,
                 pending_st_x: None,
                 pending_st_y: None,
                 last_raw_x: calibration.x.min,
                 last_raw_y: calibration.y.min,
+                last_raw1_x: calibration.x.min,
+                last_raw1_y: calibration.y.min,
                 touching: false,
+                slot1_down: false,
                 start_x: 0,
                 start_y: 0,
                 cur_x: 0,
                 cur_y: 0,
+                slot1_x: 0,
+                slot1_y: 0,
                 start_time_ms: 0,
                 max_move_sq: 0,
                 long_press_fired: false,
+                pinch_active: false,
+                pinch_suppress_single: false,
+                pinch_start_dist: 0.0,
+                pinch_last_dist: 0.0,
             }
         }
 
         pub fn calibration(&self) -> TouchCalibration {
             self.calibration
+        }
+
+        pub fn set_landscape(&mut self, landscape: bool) {
+            self.landscape = landscape;
         }
 
         pub fn is_touching(&self) -> bool {
@@ -220,6 +252,11 @@ pub mod touch_logic {
                     }
                     _ => {}
                 },
+                EV_SW => {
+                    if ev.code == SW_LID {
+                        return Some(InputEvent::ToggleSleepCover);
+                    }
+                }
                 EV_ABS => match ev.code {
                     ABS_MT_SLOT => {
                         self.active_slot = ev.value;
@@ -228,16 +265,23 @@ pub mod touch_logic {
                         if self.active_slot == 0 {
                             self.seen_mt_tracking = true;
                             self.pending_mt_down = Some(ev.value >= 0);
+                        } else if self.active_slot == 1 {
+                            self.seen_mt_tracking = true;
+                            self.pending_mt1_down = Some(ev.value >= 0);
                         }
                     }
                     ABS_MT_POSITION_X => {
                         if self.active_slot == 0 {
                             self.pending_mt_x = Some(ev.value);
+                        } else if self.active_slot == 1 {
+                            self.pending_mt1_x = Some(ev.value);
                         }
                     }
                     ABS_MT_POSITION_Y => {
                         if self.active_slot == 0 {
                             self.pending_mt_y = Some(ev.value);
+                        } else if self.active_slot == 1 {
+                            self.pending_mt1_y = Some(ev.value);
                         }
                     }
                     ABS_X => {
@@ -261,11 +305,14 @@ pub mod touch_logic {
         fn commit_frame(&mut self, time_ms: u64) -> Option<InputEvent> {
             let new_x = self.pending_mt_x.take().or(self.pending_st_x.take());
             let new_y = self.pending_mt_y.take().or(self.pending_st_y.take());
+            let new1_x = self.pending_mt1_x.take();
+            let new1_y = self.pending_mt1_y.take();
             // Clear any remaining pending ST coords if MT coords were used.
             self.pending_st_x = None;
             self.pending_st_y = None;
 
             let mt_down = self.pending_mt_down.take();
+            let mt1_down = self.pending_mt1_down.take();
             let st_down = self.pending_st_down.take();
             let down_change = if self.seen_mt_tracking {
                 mt_down
@@ -279,8 +326,91 @@ pub mod touch_logic {
             if let Some(ry) = new_y {
                 self.last_raw_y = ry;
             }
+            if let Some(rx1) = new1_x {
+                self.last_raw1_x = rx1;
+            }
+            if let Some(ry1) = new1_y {
+                self.last_raw1_y = ry1;
+            }
 
             let (px, py) = self.calibration.map(self.last_raw_x, self.last_raw_y);
+            let (p1x, p1y) = self.calibration.map(self.last_raw1_x, self.last_raw1_y);
+
+            // Update slot 1 tracking state for 2-finger pinch-to-zoom.
+            if let Some(s1) = mt1_down {
+                self.slot1_down = s1;
+            }
+            if self.slot1_down && (new1_x.is_some() || new1_y.is_some() || mt1_down == Some(true)) {
+                self.slot1_x = p1x;
+                self.slot1_y = p1y;
+            }
+
+            // Update slot 0 down state if we are currently in or entering a 2-finger pinch.
+            let slot0_will_be_down = match down_change {
+                Some(v) => v,
+                None => self.touching,
+            };
+
+            if slot0_will_be_down && self.slot1_down {
+                if down_change == Some(true) {
+                    self.touching = true;
+                    self.start_x = px;
+                    self.start_y = py;
+                    self.cur_x = px;
+                    self.cur_y = py;
+                    self.start_time_ms = time_ms;
+                    self.max_move_sq = 0;
+                } else if new_x.is_some() || new_y.is_some() {
+                    self.update_position(px, py);
+                }
+                let dx = (self.cur_x as f32) - (self.slot1_x as f32);
+                let dy = (self.cur_y as f32) - (self.slot1_y as f32);
+                let dist = dx.hypot(dy);
+                if !self.pinch_active {
+                    self.pinch_active = true;
+                    self.pinch_suppress_single = true;
+                    self.pinch_start_dist = dist;
+                    self.pinch_last_dist = dist;
+                    self.long_press_fired = true;
+                } else {
+                    self.pinch_last_dist = dist;
+                }
+                return None;
+            }
+
+            // If we were pinching and at least one finger just lifted, emit FontSizeDelta once.
+            if self.pinch_active {
+                self.pinch_active = false;
+                if down_change == Some(false) {
+                    self.touching = false;
+                }
+                if !self.touching && !self.slot1_down {
+                    self.pinch_suppress_single = false;
+                }
+                let delta = self.pinch_last_dist - self.pinch_start_dist;
+                if delta.abs() >= 55.0 {
+                    let mut steps = (delta / 75.0).round() as i32;
+                    if steps == 0 {
+                        steps = if delta > 0.0 { 1 } else { -1 };
+                    }
+                    let steps = steps.clamp(-4, 4);
+                    return Some(InputEvent::FontSizeDelta((steps * 2) as i8));
+                }
+                return None;
+            }
+
+            // Suppress stray single-finger lift right after a 2-finger pinch.
+            if self.pinch_suppress_single {
+                if down_change == Some(false) {
+                    self.touching = false;
+                } else if down_change == Some(true) {
+                    self.touching = true;
+                }
+                if !self.touching && !self.slot1_down {
+                    self.pinch_suppress_single = false;
+                }
+                return None;
+            }
 
             match down_change {
                 Some(true) => {
@@ -310,12 +440,18 @@ pub mod touch_logic {
 
                     let dx = (self.cur_x as i64) - (self.start_x as i64);
                     let dy = (self.cur_y as i64) - (self.start_y as i64);
-                    let abs_dx = dx.abs();
-                    let abs_dy = dy.abs();
+                    let (horiz_delta, vert_delta) = if self.landscape {
+                        // In landscape mode (90° CW framebuffer rotation), landscape X = physical Y.
+                        (dy, dx)
+                    } else {
+                        (dx, dy)
+                    };
+                    let abs_h = horiz_delta.abs();
+                    let abs_v = vert_delta.abs();
 
-                    // Horizontal drag: |dx| >= 60px and |dx| > |dy| * 1.3
-                    if abs_dx >= SWIPE_MIN_DX_PX && abs_dx * 10 > abs_dy * 13 {
-                        if dx < 0 {
+                    // Horizontal drag: |dh| >= 60px and |dh| > |dv| * 1.3
+                    if abs_h >= SWIPE_MIN_DX_PX && abs_h * 10 > abs_v * 13 {
+                        if horiz_delta < 0 {
                             Some(InputEvent::SwipeLeft)
                         } else {
                             Some(InputEvent::SwipeRight)
@@ -357,34 +493,89 @@ pub mod touch_logic {
             }
         }
     }
+
+    /// Map an [`InputEvent`] from physical portrait coordinates `(px, py)` in `phys_w × phys_h`
+    /// into landscape coordinates `(lx, ly)` in `phys_h × phys_w`:
+    /// `lx = py`, `ly = phys_w - 1 - px` (exact inverse of 90° CW framebuffer rotation).
+    pub fn map_event_to_landscape(ev: InputEvent, phys_w: u32, phys_h: u32) -> InputEvent {
+        let map_pt = |px: u32, py: u32| -> (u32, u32) {
+            let max_px = phys_w.saturating_sub(1);
+            let max_py = phys_h.saturating_sub(1);
+            let lx = py.min(max_py);
+            let ly = max_px.saturating_sub(px.min(max_px));
+            (lx, ly)
+        };
+        match ev {
+            InputEvent::Tap { x, y } => {
+                let (lx, ly) = map_pt(x, y);
+                InputEvent::Tap { x: lx, y: ly }
+            }
+            InputEvent::LongPress { x, y } => {
+                let (lx, ly) = map_pt(x, y);
+                InputEvent::LongPress { x: lx, y: ly }
+            }
+            other => other,
+        }
+    }
+
+    /// Rotate a rectangle from a `src_w × src_h` buffer 90° clockwise into `src_h × src_w`
+    /// physical framebuffer coordinates (`dst_x = src_h - 1 - src_y`, `dst_y = src_x`).
+    pub fn rotate_rect_90_cw(rect: Rect, src_w: u32, src_h: u32) -> Rect {
+        let rx0 = rect.x.min(src_w);
+        let rx1 = rect.x.saturating_add(rect.w).min(src_w);
+        let ry0 = rect.y.min(src_h);
+        let ry1 = rect.y.saturating_add(rect.h).min(src_h);
+        if rx1 <= rx0 || ry1 <= ry0 {
+            return Rect { x: 0, y: 0, w: 0, h: 0 };
+        }
+        Rect {
+            x: src_h.saturating_sub(ry1),
+            y: rx0,
+            w: ry1 - ry0,
+            h: rx1 - rx0,
+        }
+    }
+
+    /// Case-insensitive check for a `.epub` filename suffix (used by Linux `inotify` watcher).
+    pub fn has_epub_extension(name: &[u8]) -> bool {
+        name.len() > 5 && name[name.len() - 5..].eq_ignore_ascii_case(b".epub")
+    }
 }
 
 #[cfg(target_os = "linux")]
 mod linux_hal {
     use super::touch_logic::{
-        matches_kindle_touch_name, AxisRange, RawInputEvent, TouchCalibration, TouchStateMachine,
-        ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_X, ABS_Y, EV_ABS, EV_KEY, KEY_POWER,
+        has_epub_extension, map_event_to_landscape, matches_kindle_touch_name, rotate_rect_90_cw,
+        AxisRange, RawInputEvent, TouchCalibration, TouchStateMachine, ABS_MT_POSITION_X,
+        ABS_MT_POSITION_Y, ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SW, KEY_POWER,
     };
     use crate::SimFrameState;
     use anyhow::{bail, Context, Result};
     use inkwell_core::{DisplayBackend, GrayBuffer, HardwareBackend, InputEvent, Rect, RefreshMode};
     use log::{debug, info, warn};
     use std::collections::VecDeque;
+    use std::ffi::CString;
     use std::fs::{self, File, OpenOptions};
     use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
     use std::path::{Path, PathBuf};
     use std::ptr;
+    use std::time::{Duration, Instant};
 
     const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
 
-    // Standard mxcfb waveform and update mode constants.
+    // Standard mxcfb / MediaTek hwtcon waveform and update mode constants.
     const WAVEFORM_MODE_DU: u32 = 1;
     const WAVEFORM_MODE_GC16: u32 = 2;
+    const WAVEFORM_MODE_GL16: u32 = 3;
+    const WAVEFORM_MODE_REAGL: u32 = 4;
     const UPDATE_MODE_PARTIAL: u32 = 0;
     const UPDATE_MODE_FULL: u32 = 1;
     const TEMP_USE_AMBIENT: i32 = 0x1000;
+    const AUTO_SLEEP_SECS: u64 = 600;
+    const GL_FULL_REFRESH_EVERY: u8 = 12;
 
     #[repr(C)]
     #[derive(Default, Clone, Copy)]
@@ -504,12 +695,27 @@ mod linux_hal {
         ((1u32 << 30) | ((size as u32) << 16) | ((b'F' as u32) << 8) | nr) as libc::c_ulong
     }
 
+    const fn iowr_fb(nr: u32, size: usize) -> libc::c_ulong {
+        ((3u32 << 30) | ((size as u32) << 16) | ((b'F' as u32) << 8) | nr) as libc::c_ulong
+    }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct MxcfbUpdateMarkerData {
+        update_marker: u32,
+        collision_test: u32,
+    }
+
     const MXCFB_SEND_UPDATE_MTK: libc::c_ulong =
         iow_fb(0x2E, std::mem::size_of::<MxcfbUpdateDataMtk>());
     const MXCFB_SEND_UPDATE_V1: libc::c_ulong =
         iow_fb(0x2E, std::mem::size_of::<MxcfbUpdateData>());
     const MXCFB_SEND_UPDATE_V2: libc::c_ulong =
         iow_fb(0x2E, std::mem::size_of::<MxcfbUpdateDataV2>());
+    const MXCFB_WAIT_FOR_UPDATE_COMPLETE_V1: libc::c_ulong =
+        iow_fb(0x2F, std::mem::size_of::<u32>());
+    const MXCFB_WAIT_FOR_UPDATE_COMPLETE_V2: libc::c_ulong =
+        iowr_fb(0x35, std::mem::size_of::<MxcfbUpdateMarkerData>());
 
     // Linux evdev ioctl encodings (<linux/input.h>).
     const fn ior_ev(nr: u32, size: usize) -> libc::c_ulong {
@@ -578,6 +784,7 @@ mod linux_hal {
         stride_px: u32,
         bpp: u32,
         marker: u32,
+        gl_fallback_gc16: bool,
     }
 
     impl KindleDisplay {
@@ -648,16 +855,16 @@ mod linux_hal {
                 stride_px,
                 bpp,
                 marker: 1,
+                gl_fallback_gc16: false,
             })
         }
 
-        fn send_mxcfb_update(&mut self, region: MxcfbRect, mode: RefreshMode) {
-            let (waveform_mode, update_mode) = match mode {
-                RefreshMode::FullGc16 => (WAVEFORM_MODE_GC16, UPDATE_MODE_FULL),
-                RefreshMode::PartialGc16 => (WAVEFORM_MODE_GC16, UPDATE_MODE_PARTIAL),
-                RefreshMode::FastDu => (WAVEFORM_MODE_DU, UPDATE_MODE_PARTIAL),
-            };
-
+        fn send_ioctl_with_waveform(
+            &mut self,
+            region: MxcfbRect,
+            waveform_mode: u32,
+            update_mode: u32,
+        ) -> std::result::Result<(), std::io::Error> {
             self.marker = self.marker.wrapping_add(1).max(1);
 
             // 1. Try MediaTek hwtcon 96-byte struct first (Kindle 11th/12th Gen Basic, PW5/6, Scribe).
@@ -681,7 +888,13 @@ mod linux_hal {
                 libc::ioctl(self.file.as_raw_fd(), MXCFB_SEND_UPDATE_MTK as _, &data_mtk)
             };
             if ret_mtk >= 0 {
-                return;
+                return Ok(());
+            }
+            let err_mtk = std::io::Error::last_os_error();
+            if err_mtk.raw_os_error() == Some(libc::EINVAL)
+                && matches!(waveform_mode, WAVEFORM_MODE_GL16 | WAVEFORM_MODE_REAGL)
+            {
+                return Err(err_mtk);
             }
 
             // 2. Fall back to NXP i.MX v1 / v2 structs (PW3/PW4/Oasis).
@@ -696,68 +909,153 @@ mod linux_hal {
             };
             let ret =
                 unsafe { libc::ioctl(self.file.as_raw_fd(), MXCFB_SEND_UPDATE_V1 as _, &data_v1) };
-            if ret < 0 {
-                let data_v2 = MxcfbUpdateDataV2 {
-                    update_region: region,
-                    waveform_mode,
-                    update_mode,
-                    update_marker: self.marker,
-                    temp: TEMP_USE_AMBIENT,
-                    flags: 0,
-                    dither_mode: 0,
-                    quant_bit: 0,
-                    alt_buffer_data: MxcfbAltBufferData::default(),
-                };
-                let ret2 = unsafe {
-                    libc::ioctl(self.file.as_raw_fd(), MXCFB_SEND_UPDATE_V2 as _, &data_v2)
-                };
-                if ret2 < 0 {
-                    warn!(
-                        "MXCFB_SEND_UPDATE ioctl failed (mtk, v1 & v2): {}",
-                        std::io::Error::last_os_error()
+            if ret >= 0 {
+                return Ok(());
+            }
+
+            let data_v2 = MxcfbUpdateDataV2 {
+                update_region: region,
+                waveform_mode,
+                update_mode,
+                update_marker: self.marker,
+                temp: TEMP_USE_AMBIENT,
+                flags: 0,
+                dither_mode: 0,
+                quant_bit: 0,
+                alt_buffer_data: MxcfbAltBufferData::default(),
+            };
+            let ret2 = unsafe {
+                libc::ioctl(self.file.as_raw_fd(), MXCFB_SEND_UPDATE_V2 as _, &data_v2)
+            };
+            if ret2 >= 0 {
+                return Ok(());
+            }
+            Err(std::io::Error::last_os_error())
+        }
+
+        fn send_mxcfb_update(&mut self, region: MxcfbRect, mode: RefreshMode) {
+            let effective_mode = if self.gl_fallback_gc16
+                && matches!(mode, RefreshMode::Gl16 | RefreshMode::Reagl)
+            {
+                RefreshMode::PartialGc16
+            } else {
+                mode
+            };
+
+            let (waveform_mode, update_mode) = match effective_mode {
+                RefreshMode::FullGc16 => (WAVEFORM_MODE_GC16, UPDATE_MODE_FULL),
+                RefreshMode::PartialGc16 => (WAVEFORM_MODE_GC16, UPDATE_MODE_PARTIAL),
+                RefreshMode::FastDu => (WAVEFORM_MODE_DU, UPDATE_MODE_PARTIAL),
+                RefreshMode::Gl16 => (WAVEFORM_MODE_GL16, UPDATE_MODE_PARTIAL),
+                RefreshMode::Reagl => (WAVEFORM_MODE_REAGL, UPDATE_MODE_PARTIAL),
+            };
+
+            if let Err(err) = self.send_ioctl_with_waveform(region, waveform_mode, update_mode) {
+                if err.raw_os_error() == Some(libc::EINVAL)
+                    && matches!(effective_mode, RefreshMode::Gl16 | RefreshMode::Reagl)
+                {
+                    // Remember fallback so we never spam EINVAL on kernels without GL16/REAGL.
+                    self.gl_fallback_gc16 = true;
+                    info!(
+                        "Waveform {:?} returned EINVAL; falling back to PartialGc16 for future updates",
+                        effective_mode
                     );
+                    if let Err(err2) =
+                        self.send_ioctl_with_waveform(region, WAVEFORM_MODE_GC16, UPDATE_MODE_PARTIAL)
+                    {
+                        warn!("MXCFB_SEND_UPDATE fallback GC16 ioctl failed: {err2}");
+                    }
+                } else {
+                    warn!("MXCFB_SEND_UPDATE ioctl failed (mtk, v1 & v2): {err}");
                 }
             }
         }
-    }
 
-    impl Drop for KindleDisplay {
-        fn drop(&mut self) {
-            if !self.mmap_ptr.is_null() && self.mmap_len > 0 {
-                unsafe {
-                    libc::munmap(self.mmap_ptr as *mut libc::c_void, self.mmap_len);
-                }
-                self.mmap_ptr = ptr::null_mut();
+        /// Last EPDC update marker dispatched by `send_mxcfb_update`.
+        pub fn last_marker(&self) -> u32 {
+            self.marker
+        }
+
+        /// Block until the EPDC finishes painting the update identified by `marker`.
+        ///
+        /// Tries `MXCFB_WAIT_FOR_UPDATE_COMPLETE` (`IOW(0x2F, 4)`) first, then falls back
+        /// to `IOWR(0x35, 8)` (`MxcfbUpdateMarkerData`). Returns `true` if either ioctl succeeded.
+        pub fn wait_for_update_complete(&self, marker: u32) -> bool {
+            let mut m = marker;
+            let ret1 = unsafe {
+                libc::ioctl(
+                    self.file.as_raw_fd(),
+                    MXCFB_WAIT_FOR_UPDATE_COMPLETE_V1 as _,
+                    &mut m,
+                )
+            };
+            if ret1 >= 0 {
+                return true;
+            }
+
+            let mut data = MxcfbUpdateMarkerData {
+                update_marker: marker,
+                collision_test: 0,
+            };
+            let ret2 = unsafe {
+                libc::ioctl(
+                    self.file.as_raw_fd(),
+                    MXCFB_WAIT_FOR_UPDATE_COMPLETE_V2 as _,
+                    &mut data,
+                )
+            };
+            ret2 >= 0
+        }
+
+        /// Copy only the dirty `rect` rows/columns (clamped and 4-pixel aligned safely) into
+        /// `/dev/fb0` and dispatch a targeted `mxcfb` / MediaTek `hwtcon` waveform update.
+        ///
+        /// If `buf` is a landscape buffer (`buf.width == self.height && buf.height == self.width`),
+        /// it is automatically rotated 90° clockwise into physical `/dev/fb0` coordinates along
+        /// with its dirty `rect`.
+        pub fn flush_rect(
+            &mut self,
+            buf: &GrayBuffer,
+            dark_mode: bool,
+            rect: Rect,
+            mode: RefreshMode,
+        ) {
+            if buf.width == self.height && buf.height == self.width && self.width != self.height {
+                let rotated = buf.rotate_90_cw();
+                let rot_rect = rotate_rect_90_cw(rect, buf.width, buf.height);
+                self.flush_rect_physical(&rotated, dark_mode, rot_rect, mode);
+            } else {
+                self.flush_rect_physical(buf, dark_mode, rect, mode);
             }
         }
-    }
 
-    impl DisplayBackend for KindleDisplay {
-        fn width(&self) -> u32 {
-            self.width
-        }
-
-        fn height(&self) -> u32 {
-            self.height
-        }
-
-        fn flush(&mut self, buffer: &GrayBuffer, dirty: Rect, mode: RefreshMode, dark_mode: bool) {
-            let max_w = self.width.min(buffer.width);
-            let max_h = self.height.min(buffer.height);
-            if max_w == 0 || max_h == 0 {
+        fn flush_rect_physical(
+            &mut self,
+            buf: &GrayBuffer,
+            dark_mode: bool,
+            rect: Rect,
+            mode: RefreshMode,
+        ) {
+            let max_w = self.width.min(buf.width);
+            let max_h = self.height.min(buf.height);
+            if max_w == 0 || max_h == 0 || rect.w == 0 || rect.h == 0 {
                 return;
             }
 
-            let x0 = dirty.x.min(max_w);
-            let y0 = dirty.y.min(max_h);
-            let x1 = dirty.x.saturating_add(dirty.w).min(max_w);
-            let y1 = dirty.y.saturating_add(dirty.h).min(max_h);
+            // Clamp and align horizontal bounds to 4-pixel boundaries for EPDC DMA alignment.
+            let raw_x0 = rect.x.min(max_w);
+            let raw_x1 = rect.x.saturating_add(rect.w).min(max_w);
+            let x0 = raw_x0 & !3;
+            let x1 = raw_x1.saturating_add(3).min(max_w) & !3;
+            let x1 = if x1 <= x0 { raw_x1 } else { x1 };
+            let y0 = rect.y.min(max_h);
+            let y1 = rect.y.saturating_add(rect.h).min(max_h);
             if x1 <= x0 || y1 <= y0 {
                 return;
             }
 
             let fb_slice = unsafe { std::slice::from_raw_parts_mut(self.mmap_ptr, self.mmap_len) };
-            let src_stride = buffer.width as usize;
+            let src_stride = buf.width as usize;
             let dst_stride = self.stride_px as usize;
 
             for y in y0..y1 {
@@ -765,7 +1063,7 @@ mod linux_hal {
                 let dst_row = (y as usize) * dst_stride;
 
                 for x in x0..x1 {
-                    let mut g = buffer.pixels[src_row + (x as usize)];
+                    let mut g = buf.pixels[src_row + (x as usize)];
                     if dark_mode {
                         g = 255 - g;
                     }
@@ -815,16 +1113,44 @@ mod linux_hal {
         }
     }
 
-    /// Native Kindle sysfs hardware backend (frontlight brightness, warmth, battery, sleep/wake).
+    impl Drop for KindleDisplay {
+        fn drop(&mut self) {
+            if !self.mmap_ptr.is_null() && self.mmap_len > 0 {
+                unsafe {
+                    libc::munmap(self.mmap_ptr as *mut libc::c_void, self.mmap_len);
+                }
+                self.mmap_ptr = ptr::null_mut();
+            }
+        }
+    }
+
+    impl DisplayBackend for KindleDisplay {
+        fn width(&self) -> u32 {
+            self.width
+        }
+
+        fn height(&self) -> u32 {
+            self.height
+        }
+
+        fn flush(&mut self, buffer: &GrayBuffer, dirty: Rect, mode: RefreshMode, dark_mode: bool) {
+            self.flush_rect(buffer, dark_mode, dirty, mode);
+        }
+    }
+
+    /// Native Kindle sysfs hardware backend (frontlight brightness, warmth, battery, WiFi, CPU, sleep/wake).
     pub struct KindleHardware {
         brightness_path: Option<PathBuf>,
         brightness_max: u32,
         warmth_path: Option<PathBuf>,
         warmth_max: u32,
         battery_path: Option<PathBuf>,
+        battery_status_path: Option<PathBuf>,
+        battery_current_path: Option<PathBuf>,
         brightness: u8,
         saved_brightness: u8,
         warmth: u8,
+        wifi_enabled: bool,
         sleeping: bool,
     }
 
@@ -846,6 +1172,20 @@ mod linux_hal {
             "/sys/class/power_supply/max77696-battery/capacity",
             "/sys/class/power_supply/bd71827_bat/capacity",
             "/sys/class/power_supply/battery/capacity",
+        ];
+
+        const BATTERY_STATUS_CANDIDATES: &'static [&'static str] = &[
+            "/sys/class/power_supply/bd71827_bat/status",
+            "/sys/class/power_supply/bd71828_bat/status",
+            "/sys/class/power_supply/max77696-battery/status",
+            "/sys/class/power_supply/battery/status",
+        ];
+
+        const BATTERY_CURRENT_CANDIDATES: &'static [&'static str] = &[
+            "/sys/class/power_supply/bd71827_bat/current_now",
+            "/sys/class/power_supply/bd71828_bat/current_now",
+            "/sys/class/power_supply/max77696-battery/current_now",
+            "/sys/class/power_supply/battery/current_now",
         ];
 
         /// Probe Kindle sysfs nodes and initialize hardware state.
@@ -873,6 +1213,9 @@ mod linux_hal {
                 .unwrap_or(0);
 
             let battery_path = first_existing(Self::BATTERY_CANDIDATES);
+            let battery_status_path = first_existing(Self::BATTERY_STATUS_CANDIDATES);
+            let battery_current_path = first_existing(Self::BATTERY_CURRENT_CANDIDATES);
+            let wifi_enabled = query_wifi_enabled().unwrap_or(true);
 
             Self {
                 brightness_path,
@@ -880,9 +1223,12 @@ mod linux_hal {
                 warmth_path,
                 warmth_max,
                 battery_path,
+                battery_status_path,
+                battery_current_path,
                 brightness,
                 saved_brightness: brightness,
                 warmth,
+                wifi_enabled,
                 sleeping: false,
             }
         }
@@ -944,12 +1290,58 @@ mod linux_hal {
             self.warmth
         }
 
+        fn supports_warmth(&self) -> bool {
+            self.warmth_path.is_some()
+        }
+
         fn battery_percent(&self) -> u8 {
             self.battery_path
                 .as_deref()
                 .and_then(read_u32_sysfs)
                 .map(|v| v.min(100) as u8)
                 .unwrap_or(100)
+        }
+
+        fn is_charging(&self) -> bool {
+            self.battery_status_path
+                .as_deref()
+                .and_then(|p| fs::read_to_string(p).ok())
+                .map(|s| {
+                    let t = s.trim();
+                    t.starts_with("Charging") || t.starts_with("Full")
+                })
+                .unwrap_or(false)
+        }
+
+        fn current_ma(&self) -> Option<i32> {
+            self.battery_current_path
+                .as_deref()
+                .and_then(|p| fs::read_to_string(p).ok())
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .map(|ua| (ua / 1000) as i32)
+        }
+
+        fn wifi_enabled(&self) -> bool {
+            self.wifi_enabled
+        }
+
+        fn set_wifi_enabled(&mut self, enabled: bool) {
+            self.wifi_enabled = enabled;
+            let val = if enabled { "1" } else { "0" };
+            if let Err(err) = std::process::Command::new("lipc-set-prop")
+                .args(["com.lab126.wifid", "enable", val])
+                .status()
+            {
+                warn!("failed to set Kindle WiFi state via lipc-set-prop: {err}");
+            }
+        }
+
+        fn set_cpu_boost(&mut self, boost: bool) {
+            let gov = if boost { "performance" } else { "ondemand" };
+            let _ = fs::write(
+                "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",
+                gov.as_bytes(),
+            );
         }
 
         fn enter_sleep(&mut self) {
@@ -1027,10 +1419,22 @@ mod linux_hal {
                     }
                 }
 
-                if !is_touch && has_key {
-                    let key_bits = query_ev_bits(fd, EV_KEY, 96);
-                    if bit_is_set(&key_bits, KEY_POWER as usize) {
-                        debug!("Discovered Kindle power-button input {} ({})", path.display(), name);
+                if !is_touch && (has_key || bit_is_set(&ev_bits, EV_SW as usize)) {
+                    let key_bits = if has_key {
+                        query_ev_bits(fd, EV_KEY, 96)
+                    } else {
+                        Vec::new()
+                    };
+                    let has_power = bit_is_set(&key_bits, KEY_POWER as usize);
+                    let has_sw = bit_is_set(&ev_bits, EV_SW as usize);
+                    if has_power || has_sw {
+                        debug!(
+                            "Discovered Kindle power/lid input {} ({}) power={} sw={}",
+                            path.display(),
+                            name,
+                            has_power,
+                            has_sw
+                        );
                         power_candidates.push((path, file));
                     }
                 }
@@ -1102,6 +1506,10 @@ mod linux_hal {
 
         pub fn calibration(&self) -> TouchCalibration {
             self.state.calibration()
+        }
+
+        pub fn set_landscape(&mut self, landscape: bool) {
+            self.state.set_landscape(landscape);
         }
 
         /// Poll for the next recognized [`InputEvent`].
@@ -1194,6 +1602,60 @@ mod linux_hal {
             let after_ms = current_clock_ms(self.use_monotonic_clock);
             Ok(self.state.poll_long_press(after_ms))
         }
+
+        /// Drain any buffered evdev events (e.g. duplicate wake key press right after kernel suspend).
+        pub fn drain_pending(&mut self) {
+            self.pending_events.clear();
+            let mut raw = [0u8; 64 * std::mem::size_of::<LinuxInputEvent>()];
+            loop {
+                let n = unsafe {
+                    libc::read(
+                        self.touch_file.as_raw_fd(),
+                        raw.as_mut_ptr() as *mut libc::c_void,
+                        raw.len(),
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+            }
+            for pf in &self.power_files {
+                loop {
+                    let n = unsafe {
+                        libc::read(
+                            pf.as_raw_fd(),
+                            raw.as_mut_ptr() as *mut libc::c_void,
+                            raw.len(),
+                        )
+                    };
+                    if n <= 0 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// RAII guard that prevents Amazon's `powerd` daemon from overwriting `/dev/fb0`
+    /// with its stock non-cover screensaver while Inkwell owns the display.
+    struct PowerdScreensaverGuard;
+
+    impl PowerdScreensaverGuard {
+        fn acquire() -> Self {
+            let _ = std::process::Command::new("lipc-set-prop")
+                .args(["com.lab126.powerd", "preventScreenSaver", "1"])
+                .status();
+            info!("Disabled Amazon powerd screensaver hijack (preventScreenSaver=1)");
+            Self
+        }
+    }
+
+    impl Drop for PowerdScreensaverGuard {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("lipc-set-prop")
+                .args(["com.lab126.powerd", "preventScreenSaver", "0"])
+                .status();
+        }
     }
 
     /// Launch the native Kindle e-ink event loop (`/dev/fb0` + sysfs + `/dev/input/event*`).
@@ -1211,20 +1673,28 @@ mod linux_hal {
     where
         F: FnMut(Option<InputEvent>, &mut GrayBuffer, &mut KindleHardware) -> SimFrameState,
     {
+        let _powerd_guard = PowerdScreensaverGuard::acquire();
         let mut display = KindleDisplay::open()?;
         let mut hw = KindleHardware::new();
         hw.set_brightness(initial_brightness);
         hw.set_warmth(initial_warmth);
 
-        let width = display.width();
-        let height = display.height();
-        let mut touch = KindleTouchInput::open(width, height)?;
-        let mut buffer = GrayBuffer::new(width, height, 255);
-        let full_rect = Rect::full(width, height);
+        let phys_w = display.width();
+        let phys_h = display.height();
+        let mut touch = KindleTouchInput::open(phys_w, phys_h)?;
+        let mut buffer = GrayBuffer::new(phys_w, phys_h, 255);
 
         let mut frame_state = on_event(None, &mut buffer, &mut hw);
         if frame_state.quit {
             return Ok(());
+        }
+        if frame_state.landscape && (buffer.width != phys_h || buffer.height != phys_w) {
+            touch.set_landscape(true);
+            buffer = GrayBuffer::new(phys_h, phys_w, 255);
+            frame_state = on_event(None, &mut buffer, &mut hw);
+            if frame_state.quit {
+                return Ok(());
+            }
         }
         if frame_state.sleeping != hw.is_sleeping() {
             if frame_state.sleeping {
@@ -1233,17 +1703,107 @@ mod linux_hal {
                 hw.wake();
             }
         }
-        display.flush(&buffer, full_rect, RefreshMode::FullGc16, frame_state.dark_mode);
+        let init_full_rect = Rect::full(buffer.width, buffer.height);
+        display.flush_rect(
+            &buffer,
+            frame_state.dark_mode,
+            init_full_rect,
+            RefreshMode::FullGc16,
+        );
 
         let mut partial_flushes: u8 = 0;
+        let mut gl_turn_count: u8 = 0;
+        let mut last_activity = Instant::now();
+        let mut last_charging = hw.is_charging();
+        let mut last_battery = hw.battery_percent();
+        let mut last_minute = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() / 60)
+            .unwrap_or(0);
+        let auto_sleep_dur = Duration::from_secs(AUTO_SLEEP_SECS);
 
         loop {
-            let Some(ev) = touch.poll_event(-1)? else {
-                continue;
+            let poll_timeout_ms: i32 = if frame_state.sleeping {
+                -1
+            } else {
+                let elapsed = last_activity.elapsed();
+                if elapsed >= auto_sleep_dur {
+                    0
+                } else {
+                    (auto_sleep_dur - elapsed).as_millis().min(2_000) as i32
+                }
             };
 
-            let next_state = on_event(Some(ev), &mut buffer, &mut hw);
-            let appearance_changed = next_state.dark_mode != frame_state.dark_mode
+            let ev = match touch.poll_event(poll_timeout_ms)? {
+                Some(ev) => {
+                    last_activity = Instant::now();
+                    let mapped = if frame_state.landscape {
+                        map_event_to_landscape(ev, phys_w, phys_h)
+                    } else {
+                        ev
+                    };
+                    Some(mapped)
+                }
+                None => {
+                    if !frame_state.sleeping && last_activity.elapsed() >= auto_sleep_dur {
+                        info!("10-minute idle auto-sleep timer triggered; entering sleep cover");
+                        last_activity = Instant::now();
+                        Some(InputEvent::ToggleSleepCover)
+                    } else if !frame_state.sleeping {
+                        let cur_charging = hw.is_charging();
+                        let cur_battery = hw.battery_percent();
+                        let cur_minute = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() / 60)
+                            .unwrap_or(0);
+                        if cur_charging != last_charging
+                            || cur_battery != last_battery
+                            || cur_minute != last_minute
+                        {
+                            None
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        continue;
+                    }
+                }
+            };
+
+            let power_poll_refresh = ev.is_none();
+            let mut next_state = on_event(ev, &mut buffer, &mut hw);
+            last_charging = hw.is_charging();
+            last_battery = hw.battery_percent();
+            last_minute = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() / 60)
+                .unwrap_or(0);
+            if power_poll_refresh {
+                // Only refresh the top header/status strip where the clock & battery live (no full flash!)
+                next_state.damage_rect = Some(Rect {
+                    x: 0,
+                    y: 0,
+                    w: buffer.width,
+                    h: 110.min(buffer.height),
+                });
+                next_state.refresh_mode = RefreshMode::PartialGc16;
+            }
+            let target_w = if next_state.landscape { phys_h } else { phys_w };
+            let target_h = if next_state.landscape { phys_w } else { phys_h };
+            let landscape_changed =
+                next_state.landscape != frame_state.landscape
+                    || buffer.width != target_w
+                    || buffer.height != target_h;
+            if landscape_changed {
+                touch.set_landscape(next_state.landscape);
+                buffer = GrayBuffer::new(target_w, target_h, 255);
+                next_state = on_event(None, &mut buffer, &mut hw);
+                next_state.dirty = true;
+            }
+
+            let full_rect = Rect::full(buffer.width, buffer.height);
+            let appearance_changed = landscape_changed
+                || next_state.dark_mode != frame_state.dark_mode
                 || next_state.sleeping != frame_state.sleeping;
 
             if next_state.sleeping != hw.is_sleeping() {
@@ -1258,30 +1818,114 @@ mod linux_hal {
                 break;
             }
 
-            if next_state.dirty || appearance_changed {
-                let mode = if appearance_changed {
-                    partial_flushes = 0;
-                    RefreshMode::FullGc16
-                } else if matches!(
-                    ev,
-                    InputEvent::BrightnessDelta(_)
-                        | InputEvent::WarmthDelta(_)
-                        | InputEvent::ToggleMenu
-                ) {
-                    RefreshMode::FastDu
-                } else {
-                    partial_flushes = partial_flushes.saturating_add(1);
-                    if full_refresh_every > 0 && partial_flushes >= full_refresh_every {
-                        partial_flushes = 0;
-                        RefreshMode::FullGc16
+            // Optional crisp rounded button-tap visual feedback flash on the tapped widget rect.
+            if let Some(fb_rect) = next_state.feedback_rect {
+                if !next_state.sleeping && !landscape_changed {
+                    let fb_radius = if fb_rect.h <= 76 && fb_rect.w.abs_diff(fb_rect.h) <= 12 {
+                        fb_rect.h / 2
+                    } else if fb_rect.h <= 68 {
+                        (fb_rect.h / 2).min(28)
                     } else {
-                        RefreshMode::PartialGc16
+                        14
+                    };
+                    buffer.invert_rounded_rect(fb_rect, fb_radius);
+                    display.flush_rect(&buffer, next_state.dark_mode, fb_rect, RefreshMode::FastDu);
+                    if !display.wait_for_update_complete(display.last_marker()) {
+                        std::thread::sleep(Duration::from_millis(35));
                     }
-                };
-                display.flush(&buffer, full_rect, mode, next_state.dark_mode);
+                    buffer.invert_rounded_rect(fb_rect, fb_radius);
+                }
             }
 
+            if next_state.dirty || appearance_changed {
+                let mut flush_target = if appearance_changed {
+                    full_rect
+                } else {
+                    next_state.damage_rect.unwrap_or(full_rect)
+                };
+
+                let mode = if appearance_changed {
+                    partial_flushes = 0;
+                    gl_turn_count = 0;
+                    RefreshMode::FullGc16
+                } else {
+                    match next_state.refresh_mode {
+                        RefreshMode::FullGc16 => {
+                            partial_flushes = 0;
+                            gl_turn_count = 0;
+                            RefreshMode::FullGc16
+                        }
+                        RefreshMode::Gl16 | RefreshMode::Reagl => {
+                            gl_turn_count = gl_turn_count.saturating_add(1);
+                            if gl_turn_count >= GL_FULL_REFRESH_EVERY {
+                                gl_turn_count = 0;
+                                partial_flushes = 0;
+                                flush_target = full_rect;
+                                RefreshMode::FullGc16
+                            } else {
+                                next_state.refresh_mode
+                            }
+                        }
+                        RefreshMode::FastDu => RefreshMode::FastDu,
+                        RefreshMode::PartialGc16 => {
+                            partial_flushes = partial_flushes.saturating_add(1);
+                            if full_refresh_every > 0 && partial_flushes >= full_refresh_every {
+                                partial_flushes = 0;
+                                gl_turn_count = 0;
+                                flush_target = full_rect;
+                                RefreshMode::FullGc16
+                            } else {
+                                RefreshMode::PartialGc16
+                            }
+                        }
+                    }
+                };
+                display.flush_rect(&buffer, next_state.dark_mode, flush_target, mode);
+            }
+
+            let just_entered_sleep = next_state.sleeping && !frame_state.sleeping;
             frame_state = next_state;
+
+            // Enter real Linux kernel suspend (`mem`) once the sleep cover has finished painting
+            // so the Kindle draws microamps with Inkwell's cover frozen on screen and zero Amazon
+            // screensaver overwrite. Pressing Power or opening a magnetic case resumes right here.
+            if just_entered_sleep {
+                if !display.wait_for_update_complete(display.last_marker()) {
+                    std::thread::sleep(Duration::from_millis(450));
+                }
+                touch.drain_pending();
+                match fs::write("/sys/power/state", b"mem") {
+                    Ok(()) => {
+                        info!("Resumed from Linux mem suspend; waking Inkwell");
+                        std::thread::sleep(Duration::from_millis(80));
+                        touch.drain_pending();
+                        last_activity = Instant::now();
+                        let wake_state =
+                            on_event(Some(InputEvent::ToggleSleepCover), &mut buffer, &mut hw);
+                        if !wake_state.sleeping && hw.is_sleeping() {
+                            hw.wake();
+                        }
+                        if wake_state.quit {
+                            break;
+                        }
+                        partial_flushes = 0;
+                        gl_turn_count = 0;
+                        let wake_full_rect = Rect::full(buffer.width, buffer.height);
+                        display.flush_rect(
+                            &buffer,
+                            wake_state.dark_mode,
+                            wake_full_rect,
+                            RefreshMode::FullGc16,
+                        );
+                        frame_state = wake_state;
+                    }
+                    Err(err) => {
+                        debug!(
+                            "Kernel mem suspend deferred ({err}); staying in touch-locked sleep cover"
+                        );
+                    }
+                }
+            }
         }
 
         Ok(())
@@ -1448,10 +2092,142 @@ mod linux_hal {
         }
         (((raw.min(max_hw) * 24) + (max_hw / 2)) / max_hw).min(24) as u8
     }
+
+    fn query_wifi_enabled() -> Option<bool> {
+        let out = std::process::Command::new("lipc-get-prop")
+            .args(["com.lab126.wifid", "enable"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout);
+        match s.trim() {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Non-blocking Linux `inotify` watcher for `.epub` library additions/removals/modifications.
+    pub struct LibraryWatcher {
+        fd: libc::c_int,
+        _wd: libc::c_int,
+    }
+
+    impl LibraryWatcher {
+        pub fn new(dir: &Path) -> Self {
+            let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            if fd < 0 {
+                warn!(
+                    "inotify_init1 failed for {}: {}",
+                    dir.display(),
+                    std::io::Error::last_os_error()
+                );
+                return Self { fd: -1, _wd: -1 };
+            }
+
+            let Ok(c_path) = CString::new(dir.as_os_str().as_bytes()) else {
+                unsafe { libc::close(fd) };
+                return Self { fd: -1, _wd: -1 };
+            };
+
+            let mask = libc::IN_CLOSE_WRITE
+                | libc::IN_MOVED_TO
+                | libc::IN_DELETE
+                | libc::IN_MOVED_FROM;
+            let wd = unsafe { libc::inotify_add_watch(fd, c_path.as_ptr(), mask) };
+            if wd < 0 {
+                warn!(
+                    "inotify_add_watch failed for {}: {}",
+                    dir.display(),
+                    std::io::Error::last_os_error()
+                );
+                unsafe { libc::close(fd) };
+                return Self { fd: -1, _wd: -1 };
+            }
+
+            Self { fd, _wd: wd }
+        }
+
+        /// Drain all pending `inotify` events without blocking. Returns `true` if any `.epub`
+        /// file in the watched directory was added, removed, or modified.
+        pub fn poll_changed(&mut self) -> bool {
+            if self.fd < 0 {
+                return false;
+            }
+            let mut changed = false;
+            let mut buf = [0u8; 4096];
+            let header_size = std::mem::size_of::<libc::inotify_event>();
+
+            loop {
+                let n = unsafe {
+                    libc::read(
+                        self.fd,
+                        buf.as_mut_ptr() as *mut libc::c_void,
+                        buf.len(),
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+                let total_bytes = n as usize;
+                let mut offset = 0usize;
+                while offset + header_size <= total_bytes {
+                    let ev = unsafe {
+                        ptr::read_unaligned(buf.as_ptr().add(offset) as *const libc::inotify_event)
+                    };
+                    let name_len = ev.len as usize;
+                    let step = header_size.saturating_add(name_len);
+                    if offset + step > total_bytes {
+                        break;
+                    }
+                    if name_len > 0 {
+                        let name_slice = &buf[offset + header_size..offset + step];
+                        let trimmed = match name_slice.iter().position(|&b| b == 0) {
+                            Some(pos) => &name_slice[..pos],
+                            None => name_slice,
+                        };
+                        if has_epub_extension(trimmed) {
+                            changed = true;
+                        }
+                    }
+                    offset += step;
+                }
+            }
+            changed
+        }
+    }
+
+    impl Drop for LibraryWatcher {
+        fn drop(&mut self) {
+            if self.fd >= 0 {
+                unsafe {
+                    libc::close(self.fd);
+                }
+                self.fd = -1;
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
-pub use linux_hal::{run_kindle, KindleDisplay, KindleHardware, KindleTouchInput};
+pub use linux_hal::{run_kindle, KindleDisplay, KindleHardware, KindleTouchInput, LibraryWatcher};
+
+#[cfg(not(target_os = "linux"))]
+/// Cross-platform no-op stub for the Linux `inotify` library directory watcher.
+pub struct LibraryWatcher;
+
+#[cfg(not(target_os = "linux"))]
+impl LibraryWatcher {
+    pub fn new(_dir: &std::path::Path) -> Self {
+        Self
+    }
+
+    pub fn poll_changed(&mut self) -> bool {
+        false
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1617,5 +2393,63 @@ mod tests {
         assert!(matches_kindle_touch_name("Goodix Capacitive TouchScreen"));
         assert!(matches_kindle_touch_name("ft5x06_ts"));
         assert!(!matches_kindle_touch_name("max77696-onkey"));
+    }
+
+    #[test]
+    fn landscape_event_and_rect_rotation_are_exact_inverses() {
+        use inkwell_core::Rect;
+
+        // Physical portrait 1072x1448 <-> Landscape 1448x1072.
+        // 90° CW maps landscape (lx, ly) -> physical (1071 - ly, lx).
+        // Inverse maps physical (px, py) -> landscape (py, 1071 - px).
+        let (lx, ly) = (320u32, 180u32);
+        let px = 1072 - 1 - ly;
+        let py = lx;
+        assert_eq!(
+            map_event_to_landscape(InputEvent::Tap { x: px, y: py }, 1072, 1448),
+            InputEvent::Tap { x: lx, y: ly }
+        );
+        assert_eq!(
+            map_event_to_landscape(InputEvent::LongPress { x: px, y: py }, 1072, 1448),
+            InputEvent::LongPress { x: lx, y: ly }
+        );
+
+        let full = rotate_rect_90_cw(Rect::full(1448, 1072), 1448, 1072);
+        assert_eq!(full, Rect::full(1072, 1448));
+
+        let corner = rotate_rect_90_cw(Rect { x: 0, y: 0, w: 100, h: 50 }, 1448, 1072);
+        assert_eq!(corner, Rect { x: 1022, y: 0, w: 50, h: 100 });
+    }
+
+    #[test]
+    fn landscape_swipe_uses_physical_y_axis() {
+        let cal = TouchCalibration::new(AxisRange::new(0, 1071), AxisRange::new(0, 1447), 1072, 1448);
+        let mut sm = TouchStateMachine::new(cal);
+        sm.set_landscape(true);
+
+        // Decreasing physical Y => decreasing landscape X => SwipeLeft.
+        let left = [
+            RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_TRACKING_ID, value: 1 },
+            RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_POSITION_X, value: 500 },
+            RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_POSITION_Y, value: 900 },
+            RawInputEvent { time_ms: 100, ev_type: EV_SYN, code: SYN_REPORT, value: 0 },
+            RawInputEvent { time_ms: 180, ev_type: EV_ABS, code: ABS_MT_POSITION_X, value: 510 },
+            RawInputEvent { time_ms: 180, ev_type: EV_ABS, code: ABS_MT_POSITION_Y, value: 760 },
+            RawInputEvent { time_ms: 180, ev_type: EV_SYN, code: SYN_REPORT, value: 0 },
+            RawInputEvent { time_ms: 200, ev_type: EV_ABS, code: ABS_MT_TRACKING_ID, value: -1 },
+            RawInputEvent { time_ms: 200, ev_type: EV_SYN, code: SYN_REPORT, value: 0 },
+        ];
+        assert_eq!(feed(&mut sm, &left), vec![InputEvent::SwipeLeft]);
+    }
+
+    #[test]
+    fn epub_extension_and_library_watcher_smoke() {
+        assert!(has_epub_extension(b"book.epub"));
+        assert!(has_epub_extension(b"My Novel.EPUB"));
+        assert!(!has_epub_extension(b".epub"));
+        assert!(!has_epub_extension(b"notes.txt"));
+
+        let mut watcher = super::LibraryWatcher::new(std::path::Path::new("."));
+        assert!(!watcher.poll_changed());
     }
 }

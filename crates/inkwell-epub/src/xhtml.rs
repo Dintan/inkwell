@@ -2,6 +2,7 @@ use crate::css::CssStyleSheet;
 use crate::{Block, BlockStyle, StyledSpan, TextAlign};
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 /// Inherited inline formatting state while walking a block's children.
@@ -11,9 +12,14 @@ struct InlineState {
     italic: bool,
     uppercase: bool,
     small_caps: bool,
+    superscript: bool,
+    subscript: bool,
+    underline: bool,
+    strikethrough: bool,
     font_family: Option<String>,
     font_size_em: Option<f32>,
     letter_spacing_em: Option<f32>,
+    footnote_id: Option<String>,
 }
 
 /// Callback type for loading an image by its relative `src` attribute from the EPUB archive.
@@ -25,6 +31,16 @@ pub fn parse_xhtml_blocks(
     stylesheet: &CssStyleSheet,
     load_image: ImageLoader<'_>,
 ) -> (Option<String>, Vec<Block>) {
+    let (title, blocks, _footnotes) = parse_xhtml_chapter(xhtml, stylesheet, load_image);
+    (title, blocks)
+}
+
+/// Parse an XHTML chapter document into `(title, blocks, footnotes)`.
+pub fn parse_xhtml_chapter(
+    xhtml: &str,
+    stylesheet: &CssStyleSheet,
+    load_image: ImageLoader<'_>,
+) -> (Option<String>, Vec<Block>, HashMap<String, String>) {
     let mut cursor = Cursor::new(xhtml.as_bytes());
     let dom = html5ever::parse_document(RcDom::default(), Default::default())
         .from_utf8()
@@ -39,28 +55,47 @@ pub fn parse_xhtml_blocks(
     // Find `<body>` if present, otherwise walk from document root
     let body = find_element(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
 
+    // Pre-scan footnote references and footnote definitions in this chapter
+    let mut noteref_targets: HashSet<String> = HashSet::new();
+    collect_noteref_targets(&body, false, &mut noteref_targets);
+
+    let mut footnotes: HashMap<String, String> = HashMap::new();
+    let mut skip_aside_ids: HashSet<String> = HashSet::new();
+    collect_footnote_defs(&body, &noteref_targets, &mut footnotes, &mut skip_aside_ids);
+
     let mut ancestor_classes: Vec<String> = Vec::new();
+    let mut default_block_style = BlockStyle::default();
     if let NodeData::Element { ref attrs, .. } = body.data {
         let attrs_ref = attrs.borrow();
-        if let Some(cls_str) = get_attr(&attrs_ref, "class") {
-            for c in cls_str.split_whitespace() {
-                ancestor_classes.push(c.to_ascii_lowercase());
-            }
+        let class_str = get_attr(&attrs_ref, "class").unwrap_or_default();
+        let body_classes: Vec<&str> = class_str.split_whitespace().collect();
+        let body_inline = get_attr(&attrs_ref, "style");
+        let body_decl = local_css.resolve("body", &body_classes, body_inline.as_deref());
+        // Inherit body-level alignment & indentation (e.g. `<body class="class-0">` -> `text-indent: 1.5em`).
+        // Deliberately do NOT lock `font_family` from `<body>` so the user's Font picker always works!
+        if let Some(a) = body_decl.align {
+            default_block_style.align = a;
+        }
+        if let Some(v) = body_decl.text_indent_em {
+            default_block_style.text_indent_em = v;
+        }
+        for c in body_classes {
+            ancestor_classes.push(c.to_ascii_lowercase());
         }
     }
 
     let mut blocks = Vec::new();
-    let default_block_style = BlockStyle::default();
     walk_blocks(
         &body,
         &local_css,
         &default_block_style,
         &mut ancestor_classes,
+        &skip_aside_ids,
         load_image,
         &mut blocks,
     );
 
-    (title_text, blocks)
+    (title_text, blocks, footnotes)
 }
 
 fn collect_head_info(node: &Handle, css: &mut CssStyleSheet, title: &mut Option<String>) {
@@ -125,11 +160,176 @@ fn get_attr(attrs: &[html5ever::Attribute], key: &str) -> Option<String> {
     None
 }
 
+/// Extract `epub:type` attribute (handles both HTML5 literal `epub:type` and XML namespace `type`).
+fn get_epub_type(attrs: &[html5ever::Attribute]) -> Option<String> {
+    for attr in attrs {
+        let local = attr.name.local.as_ref();
+        if local.eq_ignore_ascii_case("epub:type")
+            || (local.eq_ignore_ascii_case("type")
+                && attr
+                    .name
+                    .ns
+                    .as_ref()
+                    .to_ascii_lowercase()
+                    .contains("epub"))
+        {
+            return Some(attr.value.to_string());
+        }
+    }
+    None
+}
+
+fn extract_fragment(href: &str) -> Option<String> {
+    let (_, frag) = href.split_once('#')?;
+    let trimmed = frag.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn contains_tag(node: &Handle, target: &str) -> bool {
+    for child in node.children.borrow().iter() {
+        if let NodeData::Element { ref name, .. } = child.data {
+            if name.local.as_ref().eq_ignore_ascii_case(target) {
+                return true;
+            }
+            if contains_tag(child, target) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Detect whether an `<a>` element is a footnote reference and return its target fragment ID.
+fn detect_noteref_id(
+    node: &Handle,
+    attrs: &[html5ever::Attribute],
+    classes: &[&str],
+    in_sup: bool,
+) -> Option<String> {
+    let href = get_attr(attrs, "href")?;
+    let frag = extract_fragment(&href)?;
+
+    let epub_type = get_epub_type(attrs)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let role = get_attr(attrs, "role")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    let is_noteref_attr = epub_type
+        .split_whitespace()
+        .any(|t| t == "noteref" || t == "footnote-ref")
+        || role == "doc-noteref";
+    let is_noteref_class = classes.iter().any(|c| {
+        let cl = c.to_ascii_lowercase();
+        cl.contains("noteref") || cl.contains("footnote") || cl == "fn" || cl == "fnref"
+    });
+
+    if is_noteref_attr || is_noteref_class || in_sup || contains_tag(node, "sup") {
+        Some(frag)
+    } else {
+        None
+    }
+}
+
+fn collect_noteref_targets(node: &Handle, in_sup: bool, out: &mut HashSet<String>) {
+    for child in node.children.borrow().iter() {
+        if let NodeData::Element {
+            ref name,
+            ref attrs,
+            ..
+        } = child.data
+        {
+            let tag = name.local.as_ref().to_ascii_lowercase();
+            let next_sup = in_sup || tag == "sup";
+            if tag == "a" {
+                let attrs_ref = attrs.borrow();
+                let class_str = get_attr(&attrs_ref, "class").unwrap_or_default();
+                let classes: Vec<&str> = class_str.split_whitespace().collect();
+                if let Some(frag) = detect_noteref_id(child, &attrs_ref, &classes, in_sup) {
+                    out.insert(frag);
+                }
+            }
+            collect_noteref_targets(child, next_sup, out);
+        }
+    }
+}
+
+fn clean_footnote_text(raw: &str) -> String {
+    let collapsed = collapse_whitespace(raw);
+    let mut trimmed = collapsed.trim().to_string();
+    // Strip common trailing back-link glyphs (↩, ↑, ↵, ⌃, ⇧)
+    while let Some(last) = trimmed.chars().last() {
+        if matches!(last, '↩' | '↑' | '↵' | '⌃' | '⇧' | '\u{FE0E}' | '\u{FE0F}') {
+            trimmed.pop();
+            trimmed = trimmed.trim_end().to_string();
+        } else {
+            break;
+        }
+    }
+    trimmed
+}
+
+fn collect_footnote_defs(
+    node: &Handle,
+    noteref_targets: &HashSet<String>,
+    footnotes: &mut HashMap<String, String>,
+    skip_aside_ids: &mut HashSet<String>,
+) {
+    for child in node.children.borrow().iter() {
+        if let NodeData::Element {
+            ref name,
+            ref attrs,
+            ..
+        } = child.data
+        {
+            let tag = name.local.as_ref().to_ascii_lowercase();
+            let attrs_ref = attrs.borrow();
+            let id = get_attr(&attrs_ref, "id");
+            let epub_type = get_epub_type(&attrs_ref)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let role = get_attr(&attrs_ref, "role")
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+
+            let is_aside_footnote = tag == "aside"
+                && (epub_type
+                    .split_whitespace()
+                    .any(|t| matches!(t, "footnote" | "endnote" | "rearnote" | "note"))
+                    || matches!(role.as_str(), "doc-footnote" | "doc-endnote"));
+
+            if let Some(ref elem_id) = id {
+                if is_aside_footnote || noteref_targets.contains(elem_id) {
+                    let text = clean_footnote_text(&collect_plain_text(child));
+                    if !text.is_empty() {
+                        if is_aside_footnote
+                            && noteref_targets.contains(elem_id)
+                            && text.chars().count() <= 260
+                        {
+                            skip_aside_ids.insert(elem_id.clone());
+                        }
+                        footnotes.entry(elem_id.clone()).or_insert(text);
+                    }
+                }
+            }
+
+            drop(attrs_ref);
+            collect_footnote_defs(child, noteref_targets, footnotes, skip_aside_ids);
+        }
+    }
+}
+
 fn walk_blocks(
     node: &Handle,
     css: &CssStyleSheet,
     inherited: &BlockStyle,
     ancestor_classes: &mut Vec<String>,
+    skip_aside_ids: &HashSet<String>,
     load_image: ImageLoader<'_>,
     blocks: &mut Vec<Block>,
 ) {
@@ -146,6 +346,13 @@ fn walk_blocks(
                 }
 
                 let attrs_ref = attrs.borrow();
+                if tag == "aside" {
+                    if let Some(id) = get_attr(&attrs_ref, "id") {
+                        if skip_aside_ids.contains(&id) {
+                            continue;
+                        }
+                    }
+                }
                 let class_str = get_attr(&attrs_ref, "class").unwrap_or_default();
                 let classes: Vec<&str> = class_str.split_whitespace().collect();
                 let inline_style = get_attr(&attrs_ref, "style");
@@ -161,11 +368,38 @@ fn walk_blocks(
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                         let level: u8 = tag[1..].parse().unwrap_or(2).min(3);
                         let mut style = default_heading_style(level);
+                        // Inherit wrapper container styles (e.g. `<div class="class_s85"><h3 class="heading_sD1">` in Shogun)
+                        if inherited.font_family.is_some() {
+                            style.font_family = inherited.font_family.clone();
+                        }
+                        if matches!(inherited.align, TextAlign::Center | TextAlign::Right) {
+                            style.align = inherited.align;
+                        }
+                        if inherited.uppercase {
+                            style.uppercase = true;
+                        }
+                        if inherited.letter_spacing_em > 0.0 {
+                            style.letter_spacing_em = inherited.letter_spacing_em;
+                        }
+                        if inherited.margin_left_em > 0.0 {
+                            style.margin_left_em = inherited.margin_left_em;
+                        }
+                        if inherited.margin_right_em > 0.0 {
+                            style.margin_right_em = inherited.margin_right_em;
+                        }
+                        if inherited.margin_bottom_em > style.margin_bottom_em {
+                            style.margin_bottom_em = inherited.margin_bottom_em;
+                        }
                         decl.apply_to_block_style(&mut style);
-                        let base_inline = inline_from_block(&style, &decl, true);
+                        // Respect explicit CSS weight or non-bold display fonts (like Shogun's Majesty headings)
+                        let default_bold = style.font_family.is_none();
+                        let base_inline = inline_from_block(&style, &decl, default_bold);
                         let spans = collect_spans(child, css, &base_inline);
                         if !spans.is_empty() {
                             blocks.push(Block::Heading { level, style, spans });
+                            if decl.border_bottom == Some(true) {
+                                blocks.push(Block::Rule);
+                            }
                         }
                     }
                     "hr" => {
@@ -187,6 +421,31 @@ fn walk_blocks(
                         }
                     }
                     "p" | "li" | "figcaption" | "pre" => {
+                        // Nested list items (e.g. `<li><p>Book One</p><ul><li>...</li></ul></li>` in ASOIAF TOC):
+                        // recurse into block children instead of flattening all nested items into one run-on line!
+                        if tag == "li" && has_block_children(child) {
+                            let mut nested_style = inherited.clone();
+                            nested_style.align = TextAlign::Left;
+                            nested_style.text_indent_em = 0.0;
+                            nested_style.margin_left_em += 1.0;
+                            decl.apply_to_block_style(&mut nested_style);
+                            let saved_len = ancestor_classes.len();
+                            for c in &classes {
+                                ancestor_classes.push(c.to_ascii_lowercase());
+                            }
+                            walk_blocks(
+                                child,
+                                css,
+                                &nested_style,
+                                ancestor_classes,
+                                skip_aside_ids,
+                                load_image,
+                                blocks,
+                            );
+                            ancestor_classes.truncate(saved_len);
+                            continue;
+                        }
+
                         // Check if this paragraph is just an image wrapper
                         if let Some((src, alt)) = find_sole_image(child) {
                             if let Some(bytes) = load_image(&src) {
@@ -210,10 +469,23 @@ fn walk_blocks(
                         if tag == "p" && style.text_indent_em == 0.0 && style.align == TextAlign::Justify {
                             style.text_indent_em = 1.2;
                         }
+                        if tag == "li" {
+                            style.align = TextAlign::Left;
+                            style.text_indent_em = 0.0;
+                            style.margin_left_em += 1.0;
+                            style.margin_bottom_em = style.margin_bottom_em.max(0.25);
+                        }
                         decl.apply_to_block_style(&mut style);
 
                         let base_inline = inline_from_block(&style, &decl, false);
-                        let spans = collect_spans(child, css, &base_inline);
+                        let mut spans = collect_spans(child, css, &base_inline);
+                        if tag == "li" && !spans.is_empty() {
+                            let mut bullet = spans[0].clone();
+                            bullet.text = "• ".to_string();
+                            bullet.bold = false;
+                            bullet.italic = false;
+                            spans.insert(0, bullet);
+                        }
 
                         if is_scene_break_class {
                             let sym: String = spans.iter().map(|s| s.text.as_str()).collect();
@@ -245,6 +517,75 @@ fn walk_blocks(
                             }
                         }
                     }
+                    "table" | "thead" | "tbody" | "tfoot" => {
+                        let saved_len = ancestor_classes.len();
+                        for c in &classes {
+                            ancestor_classes.push(c.to_ascii_lowercase());
+                        }
+                        walk_blocks(
+                            child,
+                            css,
+                            inherited,
+                            ancestor_classes,
+                            skip_aside_ids,
+                            load_image,
+                            blocks,
+                        );
+                        ancestor_classes.truncate(saved_len);
+                    }
+                    "tr" => {
+                        let mut row_style = inherited.clone();
+                        row_style.align = TextAlign::Left;
+                        row_style.text_indent_em = 0.0;
+                        row_style.margin_top_em = 0.1;
+                        row_style.margin_bottom_em = 0.35;
+                        decl.apply_to_block_style(&mut row_style);
+
+                        let mut row_spans: Vec<StyledSpan> = Vec::new();
+                        let mut cell_count = 0usize;
+                        for cell in child.children.borrow().iter() {
+                            if let NodeData::Element {
+                                name: ref cname,
+                                attrs: ref cattrs,
+                                ..
+                            } = cell.data
+                            {
+                                let ctag = cname.local.as_ref().to_ascii_lowercase();
+                                if ctag == "td" || ctag == "th" {
+                                    let cattrs_ref = cattrs.borrow();
+                                    let ccls_str = get_attr(&cattrs_ref, "class").unwrap_or_default();
+                                    let cclasses: Vec<&str> = ccls_str.split_whitespace().collect();
+                                    let cinline = get_attr(&cattrs_ref, "style");
+                                    let cdecl = css.resolve_with_ancestors(
+                                        &ctag,
+                                        &cclasses,
+                                        ancestor_classes,
+                                        cinline.as_deref(),
+                                    );
+                                    let base_inline =
+                                        inline_from_block(&row_style, &cdecl, ctag == "th");
+                                    let cell_spans = collect_spans(cell, css, &base_inline);
+                                    if !cell_spans.is_empty() {
+                                        if cell_count > 0 {
+                                            row_spans.push(StyledSpan {
+                                                text: "  ·  ".to_string(),
+                                                font_family: row_style.font_family.clone(),
+                                                ..Default::default()
+                                            });
+                                        }
+                                        row_spans.extend(cell_spans);
+                                        cell_count += 1;
+                                    }
+                                }
+                            }
+                        }
+                        if !row_spans.is_empty() {
+                            blocks.push(Block::Paragraph {
+                                style: row_style,
+                                spans: row_spans,
+                            });
+                        }
+                    }
                     "div" | "section" | "article" | "blockquote" | "header" | "footer"
                     | "aside" | "main" | "ul" | "ol" | "figure" => {
                         let mut child_style = inherited.clone();
@@ -268,6 +609,7 @@ fn walk_blocks(
                                 css,
                                 &child_style,
                                 ancestor_classes,
+                                skip_aside_ids,
                                 load_image,
                                 blocks,
                             );
@@ -302,7 +644,15 @@ fn walk_blocks(
                         for c in &classes {
                             ancestor_classes.push(c.to_ascii_lowercase());
                         }
-                        walk_blocks(child, css, inherited, ancestor_classes, load_image, blocks);
+                        walk_blocks(
+                            child,
+                            css,
+                            inherited,
+                            ancestor_classes,
+                            skip_aside_ids,
+                            load_image,
+                            blocks,
+                        );
                         ancestor_classes.truncate(saved_len);
                     }
                 }
@@ -316,13 +666,9 @@ fn walk_blocks(
                         style: inherited.clone(),
                         spans: vec![StyledSpan {
                             text: trimmed.to_string(),
-                            bold: false,
-                            italic: false,
                             uppercase: inherited.uppercase,
-                            small_caps: false,
                             font_family: inherited.font_family.clone(),
-                            font_size_em: None,
-                            letter_spacing_em: None,
+                            ..Default::default()
                         }],
                     });
                 }
@@ -383,6 +729,10 @@ fn inline_from_block(
         italic: decl.italic.unwrap_or(false),
         uppercase: style.uppercase || decl.uppercase.unwrap_or(false),
         small_caps: decl.small_caps.unwrap_or(false),
+        superscript: false,
+        subscript: false,
+        underline: decl.underline.unwrap_or(false),
+        strikethrough: decl.strikethrough.unwrap_or(false),
         font_family: style.font_family.clone(),
         font_size_em: None,
         letter_spacing_em: if style.letter_spacing_em != 0.0 {
@@ -390,6 +740,7 @@ fn inline_from_block(
         } else {
             None
         },
+        footnote_id: None,
     }
 }
 
@@ -523,9 +874,14 @@ fn collect_spans(node: &Handle, css: &CssStyleSheet, base: &InlineState) -> Vec<
                 && prev.italic == span.italic
                 && prev.uppercase == span.uppercase
                 && prev.small_caps == span.small_caps
+                && prev.superscript == span.superscript
+                && prev.subscript == span.subscript
+                && prev.underline == span.underline
+                && prev.strikethrough == span.strikethrough
                 && prev.font_family == span.font_family
                 && prev.font_size_em == span.font_size_em
                 && prev.letter_spacing_em == span.letter_spacing_em
+                && prev.footnote_id == span.footnote_id
             {
                 // Avoid double spaces across span boundaries
                 if prev.text.ends_with(' ') && span.text.starts_with(' ') {
@@ -560,9 +916,14 @@ fn collect_spans_rec(
                         italic: state.italic,
                         uppercase: state.uppercase,
                         small_caps: state.small_caps,
+                        superscript: state.superscript,
+                        subscript: state.subscript,
+                        underline: state.underline,
+                        strikethrough: state.strikethrough,
                         font_family: state.font_family.clone(),
                         font_size_em: state.font_size_em,
                         letter_spacing_em: state.letter_spacing_em,
+                        footnote_id: state.footnote_id.clone(),
                     });
                 }
             }
@@ -579,9 +940,14 @@ fn collect_spans_rec(
                         italic: state.italic,
                         uppercase: state.uppercase,
                         small_caps: state.small_caps,
+                        superscript: state.superscript,
+                        subscript: state.subscript,
+                        underline: state.underline,
+                        strikethrough: state.strikethrough,
                         font_family: state.font_family.clone(),
                         font_size_em: state.font_size_em,
                         letter_spacing_em: state.letter_spacing_em,
+                        footnote_id: state.footnote_id.clone(),
                     });
                     continue;
                 }
@@ -601,8 +967,22 @@ fn collect_spans_rec(
                     "em" | "i" | "cite" | "dfn" | "var" => next.italic = true,
                     "strong" | "b" => next.bold = true,
                     "small" => next.font_size_em = Some(next.font_size_em.unwrap_or(1.0) * 0.85),
-                    "sup" | "sub" => {
-                        next.font_size_em = Some(next.font_size_em.unwrap_or(1.0) * 0.72)
+                    "sup" => {
+                        next.superscript = true;
+                        next.subscript = false;
+                    }
+                    "sub" => {
+                        next.subscript = true;
+                        next.superscript = false;
+                    }
+                    "u" | "ins" => next.underline = true,
+                    "s" | "del" | "strike" => next.strikethrough = true,
+                    "a" => {
+                        if let Some(fn_id) =
+                            detect_noteref_id(child, &attrs_ref, &classes, state.superscript)
+                        {
+                            next.footnote_id = Some(fn_id);
+                        }
                     }
                     _ => {}
                 }
@@ -619,6 +999,12 @@ fn collect_spans_rec(
                 if let Some(sc) = decl.small_caps {
                     next.small_caps = sc;
                 }
+                if let Some(ul) = decl.underline {
+                    next.underline = ul;
+                }
+                if let Some(st) = decl.strikethrough {
+                    next.strikethrough = st;
+                }
                 if let Some(ref f) = decl.font_family {
                     next.font_family = Some(f.clone());
                 }
@@ -629,6 +1015,7 @@ fn collect_spans_rec(
                     next.letter_spacing_em = Some(ls);
                 }
 
+                drop(attrs_ref);
                 collect_spans_rec(child, css, &next, out);
             }
             _ => {}

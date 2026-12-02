@@ -1,12 +1,17 @@
-//! Full-screen book cover sleep screen renderer and minimalist fallback sleep screen.
+//! Full-screen gallery-mastered book cover sleep screen renderer and minimalist fallback sleep screen.
 
 use anyhow::{Context, Result};
 use image::imageops::FilterType;
 use inkwell_core::GrayBuffer;
 
-/// Decode JPEG/PNG (or other enabled `image` formats) cover bytes, scale to aspect-fill
-/// `buf.width x buf.height` (center-cropped with Lanczos3), convert to 8-bit grayscale,
-/// and write edge-to-edge into `buf`.
+/// Decode JPEG/PNG (or other enabled `image` formats) cover bytes and master them for
+/// 300-PPI 16-level Carta e-ink:
+/// 1. Smart aspect framing: edge-to-edge full-bleed when aspect is within ~8% of the screen,
+///    otherwise exact aspect-fit centered on an edge-matched black/white gallery matte so
+///    author names and titles are never cropped off.
+/// 2. Lanczos3 resampling + gentle 3×3 unsharp mask so upscaled cover typography is razor-sharp.
+/// 3. Carta perceptual print tone curve (1%..99% stretch + slight midtone lift + soft S-curve).
+/// 4. 64×64 blue-noise 16-level halftoning.
 pub fn render_cover_fullscreen(cover_bytes: &[u8], buf: &mut GrayBuffer) -> Result<()> {
     if buf.width == 0 || buf.height == 0 {
         return Ok(());
@@ -14,20 +19,275 @@ pub fn render_cover_fullscreen(cover_bytes: &[u8], buf: &mut GrayBuffer) -> Resu
 
     let img = image::load_from_memory(cover_bytes)
         .context("failed to decode book cover image bytes")?;
-
-    let filled = img.resize_to_fill(buf.width, buf.height, FilterType::Lanczos3);
-    let gray = filled.to_luma8();
+    let (src_w, src_h) = (img.width().max(1), img.height().max(1));
+    let src_aspect = (src_w as f32) / (src_h as f32);
+    let dst_aspect = (buf.width as f32) / (buf.height as f32);
 
     let expected_len = (buf.width as usize) * (buf.height as usize);
     if buf.pixels.len() != expected_len {
         buf.pixels.resize(expected_len, 255);
     }
 
-    let src = gray.as_raw();
-    let copy_len = expected_len.min(src.len());
-    buf.pixels[..copy_len].copy_from_slice(&src[..copy_len]);
-    buf.dither_4bit_rect(0, 0, buf.width, buf.height);
+    // If aspect ratio is within ~8% of the screen (e.g. 0.68..=0.80 on 0.74 Kindle),
+    // fill edge-to-edge; otherwise aspect-fit so no cover text/art is ever sliced off.
+    let aspect_ratio_diff = (src_aspect / dst_aspect - 1.0).abs();
+    let (gray, dst_x, dst_y) = if aspect_ratio_diff <= 0.085 {
+        let filled = img.resize_to_fill(buf.width, buf.height, FilterType::Lanczos3);
+        (filled.to_luma8(), 0u32, 0u32)
+    } else {
+        let fitted = img.resize(buf.width, buf.height, FilterType::Lanczos3);
+        let luma = fitted.to_luma8();
+        let ox = buf.width.saturating_sub(luma.width()) / 2;
+        let oy = buf.height.saturating_sub(luma.height()) / 2;
+        (luma, ox, oy)
+    };
+
+    let gw = gray.width() as usize;
+    let gh = gray.height() as usize;
+    let raw = gray.as_raw();
+
+    // Sample border pixels to pick a seamless gallery matte (pure black for dark covers,
+    // clean paper-white for light covers).
+    let matte = if dst_x > 0 || dst_y > 0 {
+        let mut border_sum: u64 = 0;
+        let mut border_cnt: u64 = 0;
+        for x in 0..gw {
+            border_sum += raw[x] as u64;
+            border_sum += raw[(gh - 1) * gw + x] as u64;
+            border_cnt += 2;
+        }
+        for y in 0..gh {
+            border_sum += raw[y * gw] as u64;
+            border_sum += raw[y * gw + (gw - 1)] as u64;
+            border_cnt += 2;
+        }
+        let avg = (border_sum / border_cnt.max(1)) as u8;
+        if avg < 140 { 0u8 } else { 255u8 }
+    } else {
+        0u8
+    };
+    buf.fill(matte);
+
+    // 1. Build Carta print tone curve (1%..99% percentile stretch + subtle midtone lift + S-curve).
+    let tone_lut = build_carta_cover_lut(raw);
+
+    // 2. Apply gentle 3x3 unsharp mask + tone curve so cover lettering & art pop at 300 PPI.
+    let stride = buf.width as usize;
+    let ox = dst_x as usize;
+    let oy = dst_y as usize;
+    for y in 0..gh {
+        let y_up = y.saturating_sub(1);
+        let y_dn = (y + 1).min(gh - 1);
+        let row_c = y * gw;
+        let row_u = y_up * gw;
+        let row_d = y_dn * gw;
+        let dst_row = (oy + y) * stride + ox;
+
+        for x in 0..gw {
+            let x_l = x.saturating_sub(1);
+            let x_r = (x + 1).min(gw - 1);
+
+            let c = raw[row_c + x] as i32;
+            let blur = (raw[row_u + x_l] as i32
+                + raw[row_u + x] as i32 * 2
+                + raw[row_u + x_r] as i32
+                + raw[row_c + x_l] as i32 * 2
+                + c * 4
+                + raw[row_c + x_r] as i32 * 2
+                + raw[row_d + x_l] as i32
+                + raw[row_d + x] as i32 * 2
+                + raw[row_d + x_r] as i32)
+                >> 4;
+            // Subtle unsharp mask (amount ≈ 0.50) with noise coring (ignore ±2 JPEG noise)
+            let diff = c - blur;
+            let sharpened = if diff.abs() <= 2 {
+                c
+            } else {
+                (c + (diff >> 1)).clamp(0, 255)
+            };
+            buf.pixels[dst_row + x] = tone_lut[sharpened as usize];
+        }
+    }
+
+    // 3. 64×64 blue-noise 16-level e-ink halftoning over the cover region.
+    buf.dither_4bit_rect(dst_x, dst_y, gw as u32, gh as u32);
     Ok(())
+}
+
+/// Render an in-book map or illustration full-screen (`buf.width × buf.height`) with `Lanczos3`
+/// resampling, optional 2× zoom + clamped pan `(pan_x, pan_y)`, our 3×3 unsharp mask, Carta
+/// perceptual print tone curve, and 64×64 blue-noise 16-level halftoning.
+pub fn render_image_zoomed(
+    img_bytes: &[u8],
+    buf: &mut GrayBuffer,
+    zoom_2x: bool,
+    pan_x: i32,
+    pan_y: i32,
+) -> Result<()> {
+    if buf.width == 0 || buf.height == 0 {
+        return Ok(());
+    }
+
+    let expected_len = (buf.width as usize) * (buf.height as usize);
+    if buf.pixels.len() != expected_len {
+        buf.pixels.resize(expected_len, 255);
+    }
+
+    let img = image::load_from_memory(img_bytes)
+        .context("failed to decode full-screen image bytes")?;
+    let (src_w, src_h) = (img.width().max(1), img.height().max(1));
+
+    let fit_scale = ((buf.width as f32) / (src_w as f32)).min((buf.height as f32) / (src_h as f32));
+    let zoom = if zoom_2x { 2.0f32 } else { 1.0f32 };
+    let target_w = ((src_w as f32) * fit_scale * zoom).round().max(1.0) as u32;
+    let target_h = ((src_h as f32) * fit_scale * zoom).round().max(1.0) as u32;
+
+    let gray = img
+        .resize_exact(target_w, target_h, FilterType::Lanczos3)
+        .to_luma8();
+    let gw = gray.width() as usize;
+    let gh = gray.height() as usize;
+    let raw = gray.as_raw();
+
+    // Compute centered crop + clamped pan window.
+    let (src_x, dst_x, copy_w) = if gray.width() <= buf.width {
+        (0u32, (buf.width - gray.width()) / 2, gray.width())
+    } else {
+        let overflow = (gray.width() - buf.width) as i32;
+        let sx = (overflow / 2 + pan_x).clamp(0, overflow) as u32;
+        (sx, 0u32, buf.width)
+    };
+
+    let (src_y, dst_y, copy_h) = if gray.height() <= buf.height {
+        (0u32, (buf.height - gray.height()) / 2, gray.height())
+    } else {
+        let overflow = (gray.height() - buf.height) as i32;
+        let sy = (overflow / 2 + pan_y).clamp(0, overflow) as u32;
+        (sy, 0u32, buf.height)
+    };
+
+    // Edge-matched matte when letterboxed/pillarboxed.
+    let matte = if dst_x > 0 || dst_y > 0 {
+        let mut border_sum: u64 = 0;
+        let mut border_cnt: u64 = 0;
+        for x in 0..gw {
+            border_sum += raw[x] as u64;
+            border_sum += raw[(gh - 1) * gw + x] as u64;
+            border_cnt += 2;
+        }
+        for y in 0..gh {
+            border_sum += raw[y * gw] as u64;
+            border_sum += raw[y * gw + (gw - 1)] as u64;
+            border_cnt += 2;
+        }
+        let avg = (border_sum / border_cnt.max(1)) as u8;
+        if avg < 140 { 0u8 } else { 255u8 }
+    } else {
+        255u8
+    };
+    buf.fill(matte);
+
+    // 1. Carta print tone curve across the full resized image.
+    let tone_lut = build_carta_cover_lut(raw);
+
+    // 2. Apply 3×3 unsharp mask + tone curve over the visible cropped window.
+    let stride = buf.width as usize;
+    let sx0 = src_x as usize;
+    let sy0 = src_y as usize;
+    let dx0 = dst_x as usize;
+    let dy0 = dst_y as usize;
+    let cw = copy_w as usize;
+    let ch = copy_h as usize;
+
+    for y in 0..ch {
+        let sy = sy0 + y;
+        let y_up = sy.saturating_sub(1);
+        let y_dn = (sy + 1).min(gh - 1);
+        let row_c = sy * gw;
+        let row_u = y_up * gw;
+        let row_d = y_dn * gw;
+        let dst_row = (dy0 + y) * stride + dx0;
+
+        for x in 0..cw {
+            let sx = sx0 + x;
+            let x_l = sx.saturating_sub(1);
+            let x_r = (sx + 1).min(gw - 1);
+
+            let c = raw[row_c + sx] as i32;
+            let blur = (raw[row_u + x_l] as i32
+                + raw[row_u + sx] as i32 * 2
+                + raw[row_u + x_r] as i32
+                + raw[row_c + x_l] as i32 * 2
+                + c * 4
+                + raw[row_c + x_r] as i32 * 2
+                + raw[row_d + x_l] as i32
+                + raw[row_d + sx] as i32 * 2
+                + raw[row_d + x_r] as i32)
+                >> 4;
+            let diff = c - blur;
+            let sharpened = if diff.abs() <= 2 {
+                c
+            } else {
+                (c + (diff >> 1)).clamp(0, 255)
+            };
+            buf.pixels[dst_row + x] = tone_lut[sharpened as usize];
+        }
+    }
+
+    // 3. 64×64 blue-noise 16-level e-ink halftoning over the visible image region.
+    buf.dither_4bit_rect(dst_x, dst_y, copy_w, copy_h);
+    Ok(())
+}
+
+/// Perceptual Carta e-ink print tone LUT:
+/// - Gentle 1%..99% dynamic range stretch (blended 70% so dark/light moods stay faithful)
+/// - Slight shadow/midtone lift (gamma 0.92) so dark covers don't crush to muddy gray on e-ink
+/// - Mild archival S-curve for crisp 16-level tonal separation.
+fn build_carta_cover_lut(raw: &[u8]) -> [u8; 256] {
+    let mut hist = [0u32; 256];
+    for &p in raw {
+        hist[p as usize] += 1;
+    }
+    let total = raw.len().max(1) as u32;
+    let lo_target = (total / 100).max(1);
+    let hi_target = total.saturating_sub(lo_target);
+
+    let mut acc = 0u32;
+    let mut lo = 0u8;
+    let mut hi = 255u8;
+    let mut found_lo = false;
+    for (i, &count) in hist.iter().enumerate() {
+        acc += count;
+        if !found_lo && acc >= lo_target {
+            lo = i as u8;
+            found_lo = true;
+        }
+        if acc >= hi_target {
+            hi = i as u8;
+            break;
+        }
+    }
+    if hi <= lo.saturating_add(24) {
+        lo = 0;
+        hi = 255;
+    }
+    let range = (hi as f32 - lo as f32).max(1.0);
+
+    let mut lut = [0u8; 256];
+    for i in 0..256usize {
+        let orig = i as f32 / 255.0;
+        let stretched = ((i as f32 - lo as f32) / range).clamp(0.0, 1.0);
+        let blended = orig * 0.30 + stretched * 0.70;
+        // Subtle midtone lift for 12:1 Carta reflectance
+        let lifted = blended.powf(0.92);
+        // Gentle archival S-curve
+        let s = lifted * lifted * (3.0 - 2.0 * lifted);
+        let out = (lifted * 0.75 + s * 0.25).clamp(0.0, 1.0);
+        lut[i] = (out * 255.0).round() as u8;
+    }
+    lut[0] = 0;
+    lut[255] = 255;
+    lut
 }
 
 /// Render a clean, minimalist editorial sleep screen when a book has no cover image.
@@ -258,5 +518,42 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
         ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
         _ => [0x00; 7],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageFormat, Luma, GrayImage};
+    use std::io::Cursor;
+
+    fn make_test_png(w: u32, h: u32) -> Vec<u8> {
+        let mut img = GrayImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let v = (((x * 255) / w.max(1) + (y * 255) / h.max(1)) / 2) as u8;
+                img.put_pixel(x, y, Luma([v]));
+            }
+        }
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn render_image_zoomed_1x_and_2x_with_clamped_pan() {
+        let png = make_test_png(120, 80);
+        let mut buf = GrayBuffer::new(100, 140, 255);
+
+        render_image_zoomed(&png, &mut buf, false, 0, 0).expect("1x render should succeed");
+        for &p in &buf.pixels {
+            assert_eq!(p % 17, 0, "expected 4-bit dithered pixel, got {p}");
+        }
+
+        // 2x zoom with extreme pan offsets must clamp cleanly without panicking.
+        render_image_zoomed(&png, &mut buf, true, 10_000, -10_000).expect("2x pan should clamp");
+        for &p in &buf.pixels {
+            assert_eq!(p % 17, 0, "expected 4-bit dithered pixel, got {p}");
+        }
     }
 }

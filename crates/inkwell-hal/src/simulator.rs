@@ -24,6 +24,7 @@ pub struct SimulatorHardware {
     warmth: u8,
     sleeping: bool,
     battery: u8,
+    wifi_enabled: bool,
 }
 
 impl SimulatorHardware {
@@ -33,6 +34,7 @@ impl SimulatorHardware {
             warmth: warmth.min(24),
             sleeping: false,
             battery: 94,
+            wifi_enabled: true,
         }
     }
 
@@ -64,6 +66,14 @@ impl HardwareBackend for SimulatorHardware {
 
     fn battery_percent(&self) -> u8 {
         self.battery
+    }
+
+    fn wifi_enabled(&self) -> bool {
+        self.wifi_enabled
+    }
+
+    fn set_wifi_enabled(&mut self, enabled: bool) {
+        self.wifi_enabled = enabled;
     }
 
     fn enter_sleep(&mut self) {
@@ -130,6 +140,8 @@ impl Viewport {
 
 struct SimulatorApp<F> {
     title: String,
+    portrait_w: u32,
+    portrait_h: u32,
     buffer: GrayBuffer,
     hw: SimulatorHardware,
     on_event: F,
@@ -146,9 +158,19 @@ where
     F: FnMut(Option<InputEvent>, &mut GrayBuffer, &mut SimulatorHardware) -> SimFrameState + 'static,
 {
     fn dispatch_event(&mut self, event: Option<InputEvent>, event_loop: &ActiveEventLoop) {
-        let state = (self.on_event)(event, &mut self.buffer, &mut self.hw);
-        let appearance_changed =
-            state.dark_mode != self.frame_state.dark_mode || state.sleeping != self.frame_state.sleeping;
+        let mut state = (self.on_event)(event, &mut self.buffer, &mut self.hw);
+        let target_w = if state.landscape { self.portrait_h } else { self.portrait_w };
+        let target_h = if state.landscape { self.portrait_w } else { self.portrait_h };
+        let landscape_changed =
+            self.buffer.width != target_w || self.buffer.height != target_h;
+        if landscape_changed {
+            self.buffer = GrayBuffer::new(target_w, target_h, 255);
+            state = (self.on_event)(None, &mut self.buffer, &mut self.hw);
+            state.dirty = true;
+        }
+        let appearance_changed = landscape_changed
+            || state.dark_mode != self.frame_state.dark_mode
+            || state.sleeping != self.frame_state.sleeping;
         self.frame_state = state;
 
         if state.quit {
@@ -448,6 +470,8 @@ where
 
     let mut app = SimulatorApp {
         title: title.to_string(),
+        portrait_w: width,
+        portrait_h: height,
         buffer: GrayBuffer::new(width, height, 255),
         hw: SimulatorHardware::new(initial_brightness, initial_warmth),
         on_event,

@@ -12,10 +12,10 @@ use css::CssStyleSheet;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
-/// A fully parsed EPUB book ready for typesetting.
+/// A fully parsed (or lazily indexed) EPUB book ready for typesetting.
 #[derive(Debug, Clone)]
 pub struct EpubBook {
     pub title: String,
@@ -25,6 +25,15 @@ pub struct EpubBook {
     pub chapters: Vec<Chapter>,
     pub embedded_fonts: Vec<EmbeddedFont>,
     pub toc: Vec<TocItem>,
+    /// Raw uncompressed XHTML byte sizes for each spine chapter from the ZIP central directory.
+    pub chapter_byte_lens: Vec<usize>,
+    #[allow(dead_code)]
+    source_path: Option<PathBuf>,
+    spine_zip_paths: Vec<String>,
+    chapter_loaded: Vec<bool>,
+    cached_css: CssStyleSheet,
+    #[allow(dead_code)]
+    opf_dir: String,
 }
 
 /// An embedded TrueType/OpenType font extracted from `@font-face` declarations.
@@ -49,6 +58,8 @@ pub struct Chapter {
     pub title: String,
     pub href: String,
     pub blocks: Vec<Block>,
+    /// Footnote / endnote definitions collected from this chapter, keyed by element `id`.
+    pub footnotes: HashMap<String, String>,
 }
 
 /// Semantic block-level element within a chapter.
@@ -115,16 +126,21 @@ pub enum TextAlign {
 }
 
 /// Inline styled text run within a `Heading` or `Paragraph`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct StyledSpan {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
     pub uppercase: bool,
     pub small_caps: bool,
+    pub superscript: bool,
+    pub subscript: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
     pub font_family: Option<String>,
     pub font_size_em: Option<f32>,
     pub letter_spacing_em: Option<f32>,
+    pub footnote_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -133,9 +149,176 @@ struct ManifestItem {
     media_type: String,
 }
 
+/// Lightweight EPUB metadata for fast library scanning (no chapter or font parsing).
+#[derive(Debug, Clone)]
+pub struct EpubMetadata {
+    pub title: String,
+    pub author: String,
+    pub language: String,
+    pub series: Option<String>,
+    pub series_index: Option<f32>,
+}
+
 impl EpubBook {
-    /// Open and parse an `.epub` archive from disk.
+    /// Fast metadata-only scan of an `.epub` archive (reads only `container.xml` and `.opf`).
+    pub fn open_metadata(path: &Path) -> Result<EpubMetadata> {
+        let file = File::open(path)
+            .with_context(|| format!("failed to open EPUB file: {}", path.display()))?;
+        let mut archive = ZipArchive::new(file)
+            .with_context(|| format!("failed to read EPUB zip archive: {}", path.display()))?;
+
+        let container_xml = read_zip_string(&mut archive, "META-INF/container.xml")
+            .context("missing or unreadable META-INF/container.xml")?;
+        let opf_path = parse_container_opf_path(&container_xml)?;
+        let opf_xml = read_zip_string(&mut archive, &opf_path)
+            .with_context(|| format!("missing OPF package at {}", opf_path))?;
+        let opf_doc = roxmltree::Document::parse(&opf_xml)
+            .context("failed to parse OPF XML document")?;
+
+        let mut title = String::new();
+        let mut author = String::new();
+        let mut language = String::from("en");
+        let mut series: Option<String> = None;
+        let mut series_index: Option<f32> = None;
+
+        if let Some(meta_node) = find_descendant(&opf_doc.root(), "metadata") {
+            for child in meta_node.children().filter(|n| n.is_element()) {
+                let local = child.tag_name().name();
+                match local {
+                    "title" if title.is_empty() => {
+                        if let Some(t) = child.text() {
+                            title = t.trim().to_string();
+                        }
+                    }
+                    "creator" if author.is_empty() => {
+                        if let Some(a) = child.text() {
+                            author = a.trim().to_string();
+                        }
+                    }
+                    "language" => {
+                        if let Some(l) = child.text() {
+                            let trimmed = l.trim();
+                            if !trimmed.is_empty() {
+                                language = trimmed.to_string();
+                            }
+                        }
+                    }
+                    "meta" => {
+                        if child.attribute("name") == Some("calibre:series") {
+                            if let Some(c) = child.attribute("content").map(str::trim) {
+                                if !c.is_empty() {
+                                    series = Some(c.to_string());
+                                }
+                            }
+                        } else if child.attribute("name") == Some("calibre:series_index") {
+                            if let Some(c) = child.attribute("content").map(str::trim) {
+                                series_index = c.parse::<f32>().ok();
+                            }
+                        } else if child.attribute("property") == Some("belongs-to-collection")
+                            && series.is_none()
+                        {
+                            if let Some(t) = child.text().map(str::trim) {
+                                if !t.is_empty() {
+                                    series = Some(t.to_string());
+                                }
+                            }
+                        } else if child.attribute("property") == Some("group-position")
+                            && series_index.is_none()
+                        {
+                            if let Some(t) = child.text().map(str::trim) {
+                                series_index = t.parse::<f32>().ok();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if title.is_empty() {
+            title = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Untitled")
+                .to_string();
+        }
+        if author.is_empty() {
+            author = "Unknown Author".to_string();
+        }
+
+        Ok(EpubMetadata {
+            title,
+            author,
+            language,
+            series,
+            series_index,
+        })
+    }
+
+    /// Extract only the cover image bytes from an `.epub` archive (fast on-demand shelf helper).
+    pub fn load_cover(path: &Path) -> Option<Vec<u8>> {
+        let file = File::open(path).ok()?;
+        let mut archive = ZipArchive::new(file).ok()?;
+        let container_xml = read_zip_string(&mut archive, "META-INF/container.xml").ok()?;
+        let opf_path = parse_container_opf_path(&container_xml).ok()?;
+        let opf_dir = parent_dir(&opf_path);
+        let opf_xml = read_zip_string(&mut archive, &opf_path).ok()?;
+        let opf_doc = roxmltree::Document::parse(&opf_xml).ok()?;
+
+        let mut cover_meta_id: Option<String> = None;
+        if let Some(meta_node) = find_descendant(&opf_doc.root(), "metadata") {
+            for child in meta_node.children().filter(|n| n.is_element()) {
+                if child.tag_name().name() == "meta" && child.attribute("name") == Some("cover") {
+                    cover_meta_id = child.attribute("content").map(str::to_string);
+                }
+            }
+        }
+
+        let mut cover_href: Option<String> = None;
+        let mut fallback_href: Option<String> = None;
+        if let Some(manifest_node) = find_descendant(&opf_doc.root(), "manifest") {
+            for item in manifest_node
+                .children()
+                .filter(|n| n.is_element() && n.tag_name().name() == "item")
+            {
+                let Some(id) = item.attribute("id") else { continue };
+                let Some(href) = item.attribute("href") else { continue };
+                let media_type = item.attribute("media-type").unwrap_or("");
+                let properties = item.attribute("properties").unwrap_or("");
+                let full_href = resolve_zip_path(&opf_dir, href);
+                if properties.split_whitespace().any(|p| p == "cover-image")
+                    || cover_meta_id.as_deref() == Some(id)
+                {
+                    cover_href = Some(full_href);
+                    break;
+                }
+                if fallback_href.is_none()
+                    && media_type.starts_with("image/")
+                    && (id.to_ascii_lowercase().contains("cover")
+                        || href.to_ascii_lowercase().contains("cover"))
+                {
+                    fallback_href = Some(full_href);
+                }
+            }
+        }
+
+        let href = cover_href.or(fallback_href)?;
+        read_zip_bytes(&mut archive, &href).ok()
+    }
+
+    /// Open and fully parse an `.epub` archive from disk (all chapters eagerly loaded).
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_internal(path, true)
+    }
+
+    /// Open an `.epub` archive lazily: parses metadata, cover, TOC, embedded `@font-face` fonts,
+    /// CSS stylesheet, and spine byte sizes without decompressing or parsing any chapter XHTML.
+    /// Call `ensure_chapter_loaded(idx)` before reading `chapters[idx].blocks`.
+    pub fn open_lazy(path: &Path) -> Result<Self> {
+        Self::open_internal(path, false)
+    }
+
+    fn open_internal(path: &Path, load_all_chapters: bool) -> Result<Self> {
         let file = File::open(path)
             .with_context(|| format!("failed to open EPUB file: {}", path.display()))?;
         let mut archive = ZipArchive::new(file)
@@ -326,7 +509,6 @@ impl EpubBook {
             {
                 if let Some(idref) = itemref.attribute("idref") {
                     if let Some(item) = manifest.get(idref) {
-                        // Skip non-linear nav/cover if needed? Keep all linear spine docs.
                         spine_hrefs.push(item.href.clone());
                     }
                 }
@@ -368,9 +550,38 @@ impl EpubBook {
                 .or_insert_with(|| item.label.clone());
         }
 
-        // 6. Parse each spine XHTML chapter into Vec<Block>
+        // 6. Populate chapters (eagerly parsed for `open`, or lightweight placeholders for `open_lazy`)
         let mut chapters = Vec::with_capacity(spine_hrefs.len());
+        let mut spine_zip_paths = Vec::with_capacity(spine_hrefs.len());
+        let mut chapter_byte_lens = Vec::with_capacity(spine_hrefs.len());
+        let mut chapter_loaded = Vec::with_capacity(spine_hrefs.len());
+
         for (idx, href) in spine_hrefs.iter().enumerate() {
+            let raw_len = zip_entry_uncompressed_size(&mut archive, href);
+
+            if !load_all_chapters {
+                let placeholder_title = chapter_toc_titles
+                    .get(&idx)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        if first_toc_chapter.map_or(idx == 0, |first| idx < first) {
+                            "Front Matter".to_string()
+                        } else {
+                            String::new()
+                        }
+                    });
+                chapters.push(Chapter {
+                    title: placeholder_title,
+                    href: href.clone(),
+                    blocks: Vec::new(),
+                    footnotes: HashMap::new(),
+                });
+                spine_zip_paths.push(href.clone());
+                chapter_byte_lens.push(raw_len);
+                chapter_loaded.push(false);
+                continue;
+            }
+
             let xhtml_text = match read_zip_string(&mut archive, href) {
                 Ok(s) => s,
                 Err(_) => continue,
@@ -381,8 +592,8 @@ impl EpubBook {
                 read_zip_bytes(&mut archive, &img_path).ok()
             };
 
-            let (doc_title, blocks) =
-                xhtml::parse_xhtml_blocks(&xhtml_text, &stylesheet, &mut loader);
+            let (doc_title, blocks, footnotes) =
+                xhtml::parse_xhtml_chapter(&xhtml_text, &stylesheet, &mut loader);
 
             let ch_title = chapter_toc_titles
                 .get(&idx)
@@ -405,7 +616,11 @@ impl EpubBook {
                 title: ch_title,
                 href: href.clone(),
                 blocks,
+                footnotes,
             });
+            spine_zip_paths.push(href.clone());
+            chapter_byte_lens.push(raw_len);
+            chapter_loaded.push(true);
         }
 
         // If TOC was empty, synthesize from chapters
@@ -428,7 +643,124 @@ impl EpubBook {
             chapters,
             embedded_fonts,
             toc,
+            chapter_byte_lens,
+            source_path: Some(path.to_path_buf()),
+            spine_zip_paths,
+            chapter_loaded,
+            cached_css: stylesheet,
+            opf_dir,
         })
+    }
+
+    /// Lazily parse and load a single chapter from the backing `.epub` ZIP archive if not yet loaded.
+    /// Returns `Ok(())` immediately if the chapter is already loaded.
+    pub fn ensure_chapter_loaded(&mut self, index: usize) -> Result<()> {
+        if index >= self.chapters.len() {
+            return Err(anyhow!(
+                "chapter index {} out of bounds (total chapters: {})",
+                index,
+                self.chapters.len()
+            ));
+        }
+        if self.chapter_loaded.get(index).copied().unwrap_or(false) {
+            return Ok(());
+        }
+        let path = self
+            .source_path
+            .as_ref()
+            .ok_or_else(|| anyhow!("cannot lazily load chapter: EPUB has no source_path"))?;
+        let file = File::open(path)
+            .with_context(|| format!("failed to open EPUB file: {}", path.display()))?;
+        let mut archive = ZipArchive::new(file)
+            .with_context(|| format!("failed to read EPUB zip archive: {}", path.display()))?;
+
+        let href = self.spine_zip_paths[index].clone();
+        let xhtml_text = read_zip_string(&mut archive, &href)
+            .with_context(|| format!("failed to read spine chapter {}", href))?;
+        let chapter_dir = parent_dir(&href);
+        let mut loader = |rel_src: &str| -> Option<Vec<u8>> {
+            let img_path = resolve_zip_path(&chapter_dir, rel_src);
+            read_zip_bytes(&mut archive, &img_path).ok()
+        };
+
+        let (doc_title, blocks, footnotes) =
+            xhtml::parse_xhtml_chapter(&xhtml_text, &self.cached_css, &mut loader);
+
+        let has_toc_title = self.toc.iter().any(|t| t.chapter_index == index);
+        if !has_toc_title {
+            if let Some(better) = first_heading_text(&blocks)
+                .map(|h| truncate_title(&h, 48))
+                .or_else(|| {
+                    doc_title
+                        .filter(|dt| !is_ugly_internal_title(dt, &href))
+                        .map(|dt| truncate_title(&dt, 48))
+                })
+            {
+                self.chapters[index].title = better;
+            }
+        }
+
+        self.chapters[index].blocks = blocks;
+        self.chapters[index].footnotes = footnotes;
+        self.chapter_loaded[index] = true;
+        Ok(())
+    }
+
+    /// Case-insensitive full-book search across all chapters.
+    ///
+    /// Scans already-loaded chapters in memory and reads unloaded chapters directly from the ZIP
+    /// archive (stripping XHTML tags cleanly without inflating images into RAM), returning up to
+    /// `max_hits` `(chapter_index, context_snippet)` tuples trimmed to ~72 chars around each match.
+    pub fn search_text(&mut self, query: &str, max_hits: usize) -> Vec<(usize, String)> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || max_hits == 0 {
+            return Vec::new();
+        }
+        let q_chars: Vec<char> = trimmed
+            .chars()
+            .map(|c| c.to_lowercase().next().unwrap_or(c))
+            .collect();
+        if q_chars.is_empty() {
+            return Vec::new();
+        }
+
+        let mut hits: Vec<(usize, String)> = Vec::new();
+        let mut zip_archive: Option<ZipArchive<File>> = None;
+
+        for ch_idx in 0..self.chapters.len() {
+            if hits.len() >= max_hits {
+                break;
+            }
+
+            let plain_text = if self.chapter_loaded.get(ch_idx).copied().unwrap_or(false) {
+                extract_blocks_plain_text(&self.chapters[ch_idx].blocks)
+            } else {
+                if zip_archive.is_none() {
+                    if let Some(ref path) = self.source_path {
+                        if let Ok(file) = File::open(path) {
+                            zip_archive = ZipArchive::new(file).ok();
+                        }
+                    }
+                }
+                let Some(ref mut archive) = zip_archive else {
+                    continue;
+                };
+                let Some(href) = self.spine_zip_paths.get(ch_idx) else {
+                    continue;
+                };
+                match read_zip_string(archive, href) {
+                    Ok(raw_xhtml) => strip_xhtml_to_plain_text(&raw_xhtml),
+                    Err(_) => continue,
+                }
+            };
+
+            if plain_text.is_empty() {
+                continue;
+            }
+            search_plain_text_hits(&plain_text, &q_chars, ch_idx, max_hits, &mut hits);
+        }
+
+        hits
     }
 }
 
@@ -774,5 +1106,260 @@ fn hex_val(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+/// Read the uncompressed byte size of a ZIP entry directly from the central directory
+/// without decompressing its payload.
+fn zip_entry_uncompressed_size(archive: &mut ZipArchive<File>, path: &str) -> usize {
+    let normalized = normalize_zip_path(path);
+    let idx = archive.index_for_name(&normalized).or_else(|| {
+        let decoded = percent_decode(&normalized);
+        archive.index_for_name(&decoded)
+    });
+    match idx.and_then(|i| archive.by_index_raw(i).ok()) {
+        Some(entry) => entry.size() as usize,
+        None => 0,
+    }
+}
+
+fn extract_blocks_plain_text(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    for block in blocks {
+        match block {
+            Block::Heading { spans, .. } | Block::Paragraph { spans, .. } => {
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+                for span in spans {
+                    for word in span.text.split_whitespace() {
+                        if !out.is_empty() && !out.ends_with(' ') {
+                            out.push(' ');
+                        }
+                        out.push_str(word);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Fast tag-and-entity stripper for searching unloaded XHTML chapters without building a DOM.
+fn strip_xhtml_to_plain_text(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len / 2);
+    let mut i = 0usize;
+    let mut skip_until_tag: Option<&'static str> = None;
+    let mut last_was_space = true;
+
+    while i < len {
+        if bytes[i] == b'<' {
+            // Find closing '>'
+            let tag_start = i + 1;
+            let mut j = tag_start;
+            while j < len && bytes[j] != b'>' {
+                j += 1;
+            }
+            let tag_slice = &raw[tag_start..j.min(len)];
+            let tag_trim = tag_slice.trim();
+            let is_closing = tag_trim.starts_with('/');
+            let name_src = if is_closing { &tag_trim[1..] } else { tag_trim };
+            let tag_name = name_src
+                .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            if let Some(target) = skip_until_tag {
+                if is_closing && tag_name == target {
+                    skip_until_tag = None;
+                }
+            } else if !is_closing {
+                match tag_name.as_str() {
+                    "head" => skip_until_tag = Some("head"),
+                    "style" => skip_until_tag = Some("style"),
+                    "script" => skip_until_tag = Some("script"),
+                    _ => {}
+                }
+                if matches!(
+                    tag_name.as_str(),
+                    "p" | "div" | "br" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "blockquote" | "tr" | "td" | "th" | "section"
+                ) && !last_was_space
+                {
+                    out.push(' ');
+                    last_was_space = true;
+                }
+            } else if matches!(
+                tag_name.as_str(),
+                "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "blockquote" | "tr" | "td" | "th" | "section"
+            ) && !last_was_space
+            {
+                out.push(' ');
+                last_was_space = true;
+            }
+
+            i = (j + 1).min(len);
+            continue;
+        }
+
+        // Advance to next '<'
+        let text_start = i;
+        while i < len && bytes[i] != b'<' {
+            i += 1;
+        }
+        if skip_until_tag.is_some() {
+            continue;
+        }
+
+        let decoded = decode_html_entities(&raw[text_start..i]);
+        for ch in decoded.chars() {
+            if ch.is_whitespace() || ch == '\u{00A0}' {
+                if !last_was_space {
+                    out.push(' ');
+                    last_was_space = true;
+                }
+            } else {
+                out.push(ch);
+                last_was_space = false;
+            }
+        }
+    }
+
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn decode_html_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';').filter(|&idx| idx <= 12) {
+            let entity = &after[..semi];
+            let decoded_char = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                "mdash" => Some('—'),
+                "ndash" => Some('–'),
+                "rsquo" => Some('’'),
+                "lsquo" => Some('‘'),
+                "rdquo" => Some('”'),
+                "ldquo" => Some('“'),
+                "hellip" => Some('…'),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => entity[1..]
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(char::from_u32),
+                _ => None,
+            };
+            if let Some(ch) = decoded_char {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn search_plain_text_hits(
+    plain: &str,
+    q_chars: &[char],
+    chapter_index: usize,
+    max_hits: usize,
+    hits: &mut Vec<(usize, String)>,
+) {
+    let text_chars: Vec<char> = plain.chars().collect();
+    let q_len = q_chars.len();
+    if text_chars.len() < q_len || q_len == 0 {
+        return;
+    }
+    let lower_chars: Vec<char> = text_chars
+        .iter()
+        .map(|&c| c.to_lowercase().next().unwrap_or(c))
+        .collect();
+
+    let first_q = q_chars[0];
+    let limit = lower_chars.len() - q_len;
+    let mut pos = 0usize;
+
+    while pos <= limit && hits.len() < max_hits {
+        if lower_chars[pos] == first_q && lower_chars[pos..pos + q_len] == *q_chars {
+            const SNIPPET_LEN: usize = 72;
+            let half = SNIPPET_LEN.saturating_sub(q_len) / 2;
+            let mut start = pos.saturating_sub(half);
+            let mut end = (start + SNIPPET_LEN).min(text_chars.len());
+            if end.saturating_sub(start) < SNIPPET_LEN && start > 0 {
+                start = end.saturating_sub(SNIPPET_LEN);
+            }
+
+            // Snap start forward to a clean word boundary if we landed mid-word
+            if start > 0 && !text_chars[start].is_whitespace() && !text_chars[start - 1].is_whitespace() {
+                let mut probe = start;
+                let max_probe = (start + 12).min(pos);
+                while probe < max_probe && !text_chars[probe].is_whitespace() {
+                    probe += 1;
+                }
+                if probe < pos && text_chars[probe].is_whitespace() {
+                    start = (probe + 1).min(pos);
+                }
+            }
+
+            // Snap end backward to a clean word boundary if we landed mid-word
+            let match_end = pos + q_len;
+            if end < text_chars.len()
+                && end > match_end
+                && !text_chars[end].is_whitespace()
+                && !text_chars[end - 1].is_whitespace()
+            {
+                let mut probe = end;
+                let min_probe = end.saturating_sub(12).max(match_end);
+                while probe > min_probe && !text_chars[probe - 1].is_whitespace() {
+                    probe -= 1;
+                }
+                if probe > match_end && text_chars[probe - 1].is_whitespace() {
+                    end = probe - 1;
+                }
+            }
+
+            let mut snippet = String::with_capacity(SNIPPET_LEN + 6);
+            if start > 0 {
+                snippet.push('…');
+            }
+            for &c in &text_chars[start..end] {
+                snippet.push(c);
+            }
+            let trimmed_end = snippet.trim_end().len();
+            snippet.truncate(trimmed_end);
+            if end < text_chars.len() {
+                snippet.push('…');
+            }
+
+            hits.push((chapter_index, snippet));
+            pos = end.max(pos + q_len);
+        } else {
+            pos += 1;
+        }
     }
 }
