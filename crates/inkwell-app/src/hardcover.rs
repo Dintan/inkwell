@@ -161,7 +161,7 @@ pub fn fetch_community_ratings_batch(token: &str, hc_ids: &[u64]) -> HashMap<u64
 
     for chunk in hc_ids.chunks(100) {
         let payload = json!({
-            "query": "query($ids: [Int!]) { books(where: { id: { _in: $ids } }) { id rating } }",
+            "query": "query($ids: [Int!]) { books(where: { id: { _in: $ids } }) { id rating canonical { rating } } }",
             "variables": { "ids": chunk }
         });
         match post_hardcover_graphql(token_clean, &payload) {
@@ -173,11 +173,18 @@ pub fn fetch_community_ratings_batch(token: &str, hc_ids: &[u64]) -> HashMap<u64
                 {
                     for item in arr {
                         let id = item.get("id").and_then(|v| v.as_u64());
-                        let rating = item.get("rating").and_then(|v| v.as_f64());
+                        let rating = item
+                            .get("rating")
+                            .and_then(|v| v.as_f64())
+                            .filter(|&r| r > 0.0 && r <= 5.0)
+                            .or_else(|| {
+                                item.get("canonical")
+                                    .and_then(|c| c.get("rating"))
+                                    .and_then(|v| v.as_f64())
+                                    .filter(|&r| r > 0.0 && r <= 5.0)
+                            });
                         if let (Some(id), Some(r)) = (id, rating) {
-                            if r > 0.0 && r <= 5.0 {
-                                ratings.insert(id, r as f32);
-                            }
+                            ratings.insert(id, r as f32);
                         }
                     }
                 }
