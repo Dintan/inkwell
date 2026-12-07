@@ -1,5 +1,6 @@
 //! Inkwell — Native E-Ink Reader Application (CLI, Headless PNG Renderer & Interactive Simulator).
 
+mod hardcover;
 mod upload_server;
 
 use anyhow::{anyhow, Context, Result};
@@ -54,13 +55,17 @@ use inkwell_ui::wifi_sheet::{
 use inkwell_ui::UiFont;
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
+use hardcover::{
+    fetch_community_ratings_batch, generate_goodreads_csv, load_book_metadata, save_book_metadata,
+    spawn_sync_hardcover_book, BookMetaEntry,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use upload_server::UploadServer;
+use upload_server::{UploadServer, WebSyncBridge};
 
 #[derive(Parser, Debug)]
 #[command(name = "inkwell", version, about = "Inkwell native e-ink EPUB reader")]
@@ -140,6 +145,8 @@ pub struct BookProgress {
     pub finished_unix: u64,
     #[serde(default)]
     pub last_opened_unix: u64,
+    #[serde(default)]
+    pub my_rating: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,6 +167,8 @@ struct PersistedState {
     tz_offset_secs: Option<i64>,
     #[serde(default)]
     pub daily_stats: BTreeMap<String, DailyReadingStat>,
+    #[serde(default)]
+    pub hardcover_token: Option<String>,
 }
 
 impl Default for PersistedState {
@@ -173,6 +182,7 @@ impl Default for PersistedState {
             secs_per_page_ema: default_secs_per_page(),
             tz_offset_secs: None,
             daily_stats: BTreeMap::new(),
+            hardcover_token: None,
         }
     }
 }
@@ -556,6 +566,11 @@ struct AppState {
     cached_clock_at: Instant,
     tz_offset_atomic: Arc<AtomicI64>,
     state_path: Option<PathBuf>,
+    book_metadata_path: Option<PathBuf>,
+    book_metadata: HashMap<String, BookMetaEntry>,
+    hardcover_token: Option<String>,
+    web_bridge: Arc<Mutex<WebSyncBridge>>,
+    pending_hc_ratings: Arc<Mutex<Option<HashMap<u64, f32>>>>,
     book_progress: HashMap<String, (usize, usize)>,
     book_stats: HashMap<String, BookProgress>,
     daily_stats: BTreeMap<String, DailyReadingStat>,
@@ -659,7 +674,67 @@ impl AppState {
             entry.finished = st.finished;
             entry.total_seconds_read = st.total_seconds_read;
             entry.last_opened_unix = st.last_opened_unix;
+            entry.my_rating = st.my_rating;
         }
+        if let Some(stem) = entry.path.file_stem().and_then(|s| s.to_str()) {
+            if let Some(meta) = self.book_metadata.get(stem) {
+                if let Some(r) = meta.community_rating.filter(|&v| v > 0.0) {
+                    entry.community_rating = Some(r);
+                }
+            }
+        }
+    }
+
+    fn metadata_for_path(&self, path: &Path) -> Option<&BookMetaEntry> {
+        let stem = path.file_stem().and_then(|s| s.to_str())?;
+        self.book_metadata.get(stem)
+    }
+
+    fn build_goodreads_export_csv(&self) -> String {
+        let tz = self.current_tz_offset().unwrap_or(0);
+        let mut finished_dates = HashMap::new();
+        for (path_key, st) in &self.book_stats {
+            if st.finished && st.finished_unix > 0 {
+                let days = (st.finished_unix as i64 + tz).div_euclid(86_400);
+                finished_dates.insert(
+                    path_key.clone(),
+                    date_key_from_days(days).replace('-', "/"),
+                );
+            }
+        }
+        generate_goodreads_csv(&self.books, &finished_dates, &self.book_metadata)
+    }
+
+    fn refresh_web_bridge(&self) {
+        let csv = self.build_goodreads_export_csv();
+        if let Ok(mut g) = self.web_bridge.lock() {
+            g.goodreads_csv = csv;
+            if !g.token_updated {
+                g.hardcover_token = self.hardcover_token.clone();
+            }
+        }
+    }
+
+    fn spawn_fetch_all_community_ratings(&self, token: String) {
+        let mut hc_ids: Vec<u64> = self
+            .book_metadata
+            .values()
+            .filter_map(|m| m.hc_id)
+            .collect();
+        hc_ids.sort_unstable();
+        hc_ids.dedup();
+        if hc_ids.is_empty() {
+            return;
+        }
+        let sink = Arc::clone(&self.pending_hc_ratings);
+        let _ = std::thread::Builder::new()
+            .name("inkwell-hc-ratings".to_string())
+            .spawn(move || {
+                let ratings = fetch_community_ratings_batch(&token, &hc_ids);
+                if let Ok(mut slot) = sink.lock() {
+                    *slot = Some(ratings);
+                }
+            });
     }
 
     fn active_book_percent(&self) -> Option<u8> {
@@ -874,6 +949,7 @@ impl AppState {
             book.entry.finished = synced.finished;
             book.entry.total_seconds_read = synced.total_seconds_read;
             book.entry.last_opened_unix = synced.last_opened_unix;
+            book.entry.my_rating = synced.my_rating;
 
             for entry in &mut self.books {
                 if entry.path == book.entry.path {
@@ -883,6 +959,7 @@ impl AppState {
                     entry.finished = synced.finished;
                     entry.total_seconds_read = synced.total_seconds_read;
                     entry.last_opened_unix = synced.last_opened_unix;
+                    entry.my_rating = synced.my_rating;
                 }
             }
         }
@@ -896,6 +973,7 @@ impl AppState {
                 secs_per_page_ema: self.secs_per_page_ema,
                 tz_offset_secs: self.current_tz_offset(),
                 daily_stats: self.daily_stats.clone(),
+                hardcover_token: self.hardcover_token.clone(),
             };
             save_persisted_state(path, &persisted);
         }
@@ -1199,6 +1277,10 @@ impl AppState {
             }
         }
         let now = now_unix();
+        let community_rating = self
+            .metadata_for_path(&entry.path)
+            .and_then(|m| m.community_rating);
+        let sync_hc_id = self.metadata_for_path(&entry.path).and_then(|m| m.hc_id);
         {
             let st = self.book_stats.entry(key).or_default();
             st.last_opened_unix = now;
@@ -1206,6 +1288,10 @@ impl AppState {
             entry.finished = st.finished;
             entry.total_seconds_read = st.total_seconds_read;
             entry.last_opened_unix = now;
+            entry.my_rating = st.my_rating;
+            if let Some(r) = community_rating.filter(|&v| v > 0.0) {
+                entry.community_rating = Some(r);
+            }
         }
         let mut fonts = self.base_fonts.clone();
         fonts.register_embedded(&epub.embedded_fonts);
@@ -1275,6 +1361,11 @@ impl AppState {
         self.last_overlay_rect = None;
         self.reader_turn_count = 0;
         self.persist_state();
+        if let (Some(token), Some(hc_id)) = (self.hardcover_token.clone(), sync_hc_id) {
+            if self.wifi_enabled {
+                spawn_sync_hardcover_book(token, hc_id, 2, None);
+            }
+        }
         Ok(())
     }
 
@@ -1566,6 +1657,7 @@ impl AppState {
             self.persist_state();
         } else if reached_end {
             self.show_colophon = true;
+            let mut sync_args = None;
             if let Some(book) = &mut self.active_book {
                 let key = book.entry.path.to_string_lossy().into_owned();
                 let now = now_unix();
@@ -1579,8 +1671,31 @@ impl AppState {
                 book.entry.finished = true;
                 book.entry.progress_percent = 100;
                 book.entry.last_opened_unix = now;
+                let existing_rating = if prog.my_rating > 0 {
+                    Some(prog.my_rating)
+                } else {
+                    None
+                };
+                if let Some(hc_id) = book
+                    .entry
+                    .path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|st| self.book_metadata.get(st))
+                    .and_then(|m| m.hc_id)
+                {
+                    sync_args = Some((hc_id, existing_rating));
+                }
             }
             self.persist_state();
+            self.refresh_web_bridge();
+            if let (Some(token), Some((hc_id, existing_rating))) =
+                (self.hardcover_token.clone(), sync_args)
+            {
+                if self.wifi_enabled {
+                    spawn_sync_hardcover_book(token, hc_id, 3, existing_rating);
+                }
+            }
         }
     }
 
@@ -1704,7 +1819,11 @@ impl AppState {
             });
         }
         if self.show_toc {
-            let top = 140u32.min(h.saturating_sub(320));
+            let top = if w > h {
+                48u32.min(h)
+            } else {
+                136u32.min(h.saturating_sub(320))
+            };
             add(Rect {
                 x: 0,
                 y: top,
@@ -1713,7 +1832,7 @@ impl AppState {
             });
         }
         if self.filter_picker.is_some() {
-            let top = 106u32.min(h);
+            let top = (if w > h { 40u32 } else { 106u32 }).min(h);
             add(Rect {
                 x: 0,
                 y: top,
@@ -2135,6 +2254,8 @@ impl AppState {
                             &normalize_author(&book.epub.author),
                             total_pages,
                             display_mins,
+                            book.entry.my_rating,
+                            book.entry.community_rating,
                             self.ui_font.as_ref(),
                         );
                         return;
@@ -2419,6 +2540,66 @@ impl AppState {
         let mut base_dirty = event.is_none();
         let mut quit = false;
         let mut frontlight_only = false;
+
+        let mut token_fetch: Option<(Option<String>, bool)> = None;
+        if let Ok(mut g) = self.web_bridge.lock() {
+            if g.token_updated {
+                g.token_updated = false;
+                let fetch = g.fetch_ratings_requested;
+                g.fetch_ratings_requested = false;
+                token_fetch = Some((g.hardcover_token.clone(), fetch));
+            }
+        }
+        if let Some((tok, fetch)) = token_fetch {
+            self.hardcover_token = tok.clone();
+            self.persist_state();
+            if fetch {
+                if let Some(t) = tok {
+                    self.spawn_fetch_all_community_ratings(t);
+                }
+            }
+        }
+
+        let arrived_ratings = self
+            .pending_hc_ratings
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(ratings) = arrived_ratings {
+            let mut updated = 0usize;
+            for entry in self.book_metadata.values_mut() {
+                if let Some(id) = entry.hc_id {
+                    if let Some(&r) = ratings.get(&id) {
+                        entry.community_rating = Some(r);
+                        updated += 1;
+                    }
+                }
+            }
+            if updated > 0 {
+                if let Some(meta_path) = &self.book_metadata_path {
+                    save_book_metadata(meta_path, &self.book_metadata);
+                }
+                for b in &mut self.books {
+                    if let Some(stem) = b.path.file_stem().and_then(|s| s.to_str()) {
+                        if let Some(r) = self.book_metadata.get(stem).and_then(|m| m.community_rating)
+                        {
+                            b.community_rating = Some(r);
+                        }
+                    }
+                }
+                if let Some(active) = &mut self.active_book {
+                    if let Some(stem) = active.entry.path.file_stem().and_then(|s| s.to_str()) {
+                        if let Some(r) = self.book_metadata.get(stem).and_then(|m| m.community_rating)
+                        {
+                            active.entry.community_rating = Some(r);
+                        }
+                    }
+                }
+                self.rebuild_visible_books();
+                dirty = true;
+                base_dirty = true;
+            }
+        }
 
         // Auto-detect newly uploaded / USB-transferred EPUBs via Linux inotify
         if self.screen == ActiveScreen::Shelf && !self.sleeping {
@@ -3517,6 +3698,35 @@ impl AppState {
                     let fb_rect = colophon_hit_rect(self.width, self.height, x, y);
                     if let Some(action) = colophon_hit_test(self.width, self.height, x, y) {
                         match action {
+                            ColophonAction::SetRating(rating) => {
+                                let mut sync_hc_id = None;
+                                if let Some(book) = &mut self.active_book {
+                                    let key = book.entry.path.to_string_lossy().into_owned();
+                                    let prog = self.book_stats.entry(key).or_default();
+                                    prog.my_rating = rating;
+                                    prog.finished = true;
+                                    prog.progress_percent = 100;
+                                    book.entry.my_rating = rating;
+                                    book.entry.finished = true;
+                                    book.entry.progress_percent = 100;
+                                    sync_hc_id = book
+                                        .entry
+                                        .path
+                                        .file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .and_then(|st| self.book_metadata.get(st))
+                                        .and_then(|m| m.hc_id);
+                                }
+                                self.persist_state();
+                                self.refresh_web_bridge();
+                                if let (Some(token), Some(hc_id)) =
+                                    (self.hardcover_token.clone(), sync_hc_id)
+                                {
+                                    if self.wifi_enabled {
+                                        spawn_sync_hardcover_book(token, hc_id, 3, Some(rating));
+                                    }
+                                }
+                            }
                             ColophonAction::BackToPage => {
                                 self.show_colophon = false;
                             }
@@ -3941,7 +4151,8 @@ impl AppState {
                         .clone()
                         .or_else(default_library_dir)
                         .unwrap_or_else(|| PathBuf::from("."));
-                    match UploadServer::start(dir) {
+                    self.refresh_web_bridge();
+                    match UploadServer::start(dir, Arc::clone(&self.web_bridge)) {
                         Ok(server) => self.upload_server = Some(server),
                         Err(err) => warn!("Failed to start WiFi upload server: {err}"),
                     }
@@ -4126,6 +4337,8 @@ fn scan_library_cached(dir: &Path, index_path: &Path) -> Vec<BookEntry> {
                     finished: false,
                     total_seconds_read: 0,
                     last_opened_unix: 0,
+                    my_rating: 0,
+                    community_rating: None,
                 };
                 next_index.insert(
                     key,
@@ -4183,6 +4396,8 @@ fn book_entry_from_path(path: &Path) -> Result<BookEntry> {
         finished: false,
         total_seconds_read: 0,
         last_opened_unix: 0,
+        my_rating: 0,
+        community_rating: None,
     })
 }
 
@@ -4252,6 +4467,15 @@ fn main() -> Result<()> {
         _ => Vec::new(),
     };
 
+    let book_metadata_path = state_path
+        .as_deref()
+        .and_then(|p| p.parent())
+        .map(|d| d.join("book_metadata.json"));
+    let book_metadata = book_metadata_path
+        .as_deref()
+        .map(load_book_metadata)
+        .unwrap_or_default();
+
     for entry in &mut books {
         let key = entry.path.to_string_lossy();
         if let Some(&(ch, pg)) = persisted.book_progress.get(key.as_ref()) {
@@ -4263,6 +4487,14 @@ fn main() -> Result<()> {
             entry.finished = st.finished;
             entry.total_seconds_read = st.total_seconds_read;
             entry.last_opened_unix = st.last_opened_unix;
+            entry.my_rating = st.my_rating;
+        }
+        if let Some(stem) = entry.path.file_stem().and_then(|s| s.to_str()) {
+            if let Some(meta) = book_metadata.get(stem) {
+                if let Some(r) = meta.community_rating.filter(|&v| v > 0.0) {
+                    entry.community_rating = Some(r);
+                }
+            }
         }
     }
 
@@ -4371,6 +4603,16 @@ fn main() -> Result<()> {
             atom
         },
         state_path,
+        book_metadata_path,
+        book_metadata,
+        hardcover_token: persisted.hardcover_token.clone(),
+        web_bridge: Arc::new(Mutex::new(WebSyncBridge {
+            hardcover_token: persisted.hardcover_token,
+            goodreads_csv: String::new(),
+            token_updated: false,
+            fetch_ratings_requested: false,
+        })),
+        pending_hc_ratings: Arc::new(Mutex::new(None)),
         book_progress: persisted.book_progress,
         book_stats: persisted.book_stats,
         daily_stats: persisted.daily_stats,
@@ -4560,6 +4802,7 @@ mod tests {
                 pages_read: 28,
                 finished_unix: 0,
                 last_opened_unix: 1_700_000_000,
+                my_rating: 5,
             },
         );
         let mut daily_stats = BTreeMap::new();
@@ -4580,6 +4823,7 @@ mod tests {
             secs_per_page_ema: 38.5,
             tz_offset_secs: Some(-21_600),
             daily_stats,
+            hardcover_token: None,
         };
 
         save_persisted_state(&path, &original);

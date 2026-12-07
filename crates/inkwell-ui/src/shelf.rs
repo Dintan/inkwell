@@ -4,10 +4,10 @@
 
 use crate::draw::{
     clamp_rect, draw_battery_icon, draw_chevron_icon, draw_cover_image,
-    draw_hardcover_spine_crease, draw_hline, draw_refresh_icon, draw_search_icon, draw_stats_icon,
-    draw_ui_text, draw_ui_text_bold, draw_ui_text_centered, draw_ui_text_centered_bold,
-    draw_ui_text_right, fill_rect, fill_rounded_rect, measure_ui_text, measure_ui_text_bold,
-    stroke_rect, stroke_rounded_rect, wrap_ui_text, UiFont,
+    draw_hardcover_spine_crease, draw_hline, draw_refresh_icon, draw_search_icon, draw_star_icon,
+    draw_stats_icon, draw_ui_text, draw_ui_text_bold, draw_ui_text_centered,
+    draw_ui_text_centered_bold, draw_ui_text_right, fill_rect, fill_rounded_rect, measure_ui_text,
+    measure_ui_text_bold, stroke_rect, stroke_rounded_rect, wrap_ui_text, UiFont,
 };
 use inkwell_core::{BookEntry, GrayBuffer, Rect};
 
@@ -373,6 +373,17 @@ pub fn clean_display_title(raw: &str) -> &str {
     trimmed
 }
 
+/// Format compact shelf rating label alongside `(star_filled, ink_gray)`.
+fn format_book_rating(book: &BookEntry) -> Option<(String, bool, u8)> {
+    let comm = book.community_rating.filter(|&c| c.is_finite() && c > 0.0);
+    match (book.my_rating, comm) {
+        (r, Some(c)) if r > 0 => Some((format!("{r} ({c:.1})"), true, 18)),
+        (r, None) if r > 0 => Some((format!("{r}"), true, 18)),
+        (0, Some(c)) => Some((format!("{c:.1}"), false, 96)),
+        _ => None,
+    }
+}
+
 /// Render the modern paper Library Shelf view into `buf`.
 pub fn render_shelf(
     buf: &mut GrayBuffer,
@@ -649,7 +660,7 @@ pub fn render_shelf(
                 draw_hardcover_spine_crease(buf, tx, ty, thumb_w, thumb_h);
                 stroke_rect(buf, tx, ty, thumb_w, thumb_h, 1, 175);
 
-                // Right-aligned Series Stack pill or progress badge
+                // Right-aligned Series Stack pill or progress badge + rating
                 let stack_pill = if is_stack {
                     let label = format!("{} books >", book.stack_count);
                     let pw = (measure_ui_text(font, &label, 18.0) + 28).max(118);
@@ -670,12 +681,38 @@ pub fn render_shelf(
                 } else {
                     None
                 };
+                let list_rating = if !is_stack {
+                    format_book_rating(book)
+                } else {
+                    None
+                };
+                let badge_w = list_badge
+                    .as_deref()
+                    .map(|b| measure_ui_text(font, b, 20.0))
+                    .unwrap_or(0);
+                let list_star_r = 7.5_f32;
+                let list_star_d = (list_star_r * 2.0).ceil() as i32;
+                let list_star_gap = 5;
+                let rating_block_w = list_rating.as_ref().map_or(0, |(label, _, _)| {
+                    list_star_d + list_star_gap + measure_ui_text(font, label, 18.0)
+                });
                 let right_reserve = if let Some((_, pw)) = &stack_pill {
                     pw + 24
-                } else if list_badge.is_some() {
-                    116
                 } else {
-                    16
+                    let mut res = if list_badge.is_some() {
+                        (badge_w + 24).max(116)
+                    } else {
+                        16
+                    };
+                    if rating_block_w > 0 {
+                        let needed = if list_badge.is_some() {
+                            badge_w + 16 + rating_block_w + 20
+                        } else {
+                            rating_block_w + 20
+                        };
+                        res = res.max(needed);
+                    }
+                    res
                 };
                 let text_x = tx + thumb_w + 22;
                 let text_max_w = (rw - (text_x - rx) - right_reserve).max(140);
@@ -719,17 +756,39 @@ pub fn render_shelf(
                         22,
                         Some(pw - 16),
                     );
-                } else if let Some(badge) = list_badge {
-                    crate::draw::draw_ui_text_right(
-                        buf,
-                        font,
-                        &badge,
-                        rx + rw,
-                        ry + (rh - 20) / 2,
-                        20.0,
-                        75,
-                        None,
-                    );
+                } else {
+                    if let Some(ref badge) = list_badge {
+                        draw_ui_text_right(
+                            buf,
+                            font,
+                            badge,
+                            rx + rw,
+                            ry + (rh - 20) / 2,
+                            20.0,
+                            75,
+                            None,
+                        );
+                    }
+                    if let Some((rating_label, filled, rating_ink)) = list_rating {
+                        let rating_right = if list_badge.is_some() {
+                            rx + rw - badge_w - 16
+                        } else {
+                            rx + rw
+                        };
+                        let text_w = draw_ui_text_right(
+                            buf,
+                            font,
+                            &rating_label,
+                            rating_right,
+                            ry + (rh - 18) / 2,
+                            18.0,
+                            rating_ink,
+                            None,
+                        );
+                        let star_cx = (rating_right - text_w - list_star_gap) as f32 - list_star_r;
+                        let star_cy = (ry + rh / 2) as f32;
+                        draw_star_icon(buf, star_cx, star_cy, list_star_r, filled, rating_ink);
+                    }
                 }
 
                 // Subtle hairline between rows
@@ -886,7 +945,49 @@ pub fn render_shelf(
                 } else {
                     title_y + 48
                 };
-                draw_ui_text(buf, font, &author, meta_x, author_y, author_sz, 108, Some(meta_w));
+                let grid_rating = if !is_stack {
+                    format_book_rating(book)
+                } else {
+                    None
+                };
+                if let Some((rating_label, filled, rating_ink)) = grid_rating {
+                    let star_r: f32 = if dense { 6.5 } else { 7.0 };
+                    let star_d = (star_r * 2.0).ceil() as i32;
+                    let star_gap = 4;
+                    let rating_sz = if dense { 14.0 } else { 15.0 };
+                    let rating_y = author_y + ((author_sz - rating_sz) * 0.5).round() as i32;
+                    let rating_text_w = draw_ui_text_right(
+                        buf,
+                        font,
+                        &rating_label,
+                        meta_x + meta_w,
+                        rating_y,
+                        rating_sz,
+                        rating_ink,
+                        None,
+                    );
+                    let star_cx = (meta_x + meta_w - rating_text_w - star_gap) as f32 - star_r;
+                    let star_cy = (author_y as f32) + author_sz * 0.5;
+                    draw_star_icon(buf, star_cx, star_cy, star_r, filled, rating_ink);
+
+                    let rating_total_w = star_d + star_gap + rating_text_w;
+                    let author_max_w = meta_w - rating_total_w - 8;
+                    let min_author_w = measure_ui_text(font, "...", author_sz) + 6;
+                    if author_max_w >= min_author_w {
+                        draw_ui_text(
+                            buf,
+                            font,
+                            &author,
+                            meta_x,
+                            author_y,
+                            author_sz,
+                            108,
+                            Some(author_max_w),
+                        );
+                    }
+                } else {
+                    draw_ui_text(buf, font, &author, meta_x, author_y, author_sz, 108, Some(meta_w));
+                }
 
                 let min_rule_y = author_y + (author_sz as i32) + 10;
                 let rule_y = (slot_y + slot_h - 8).max(min_rule_y);
@@ -1326,5 +1427,119 @@ mod tests {
             ),
             Some(ShelfAction::ClearFilter)
         );
+    }
+
+    fn sample_book(id: &str, my_rating: u8, community_rating: Option<f32>, stack_count: usize) -> BookEntry {
+        BookEntry {
+            id: id.into(),
+            title: "A Very Long Fantasy Title That Needs Wrapping".into(),
+            author: "Very Long Author Name For Truncation Check".into(),
+            series: Some("Chronicles".into()),
+            series_index: Some(1.0),
+            language: "en".into(),
+            path: std::path::PathBuf::from("book.epub"),
+            cover_bytes: None,
+            last_chapter: 1,
+            last_page: 2,
+            stack_count,
+            progress_percent: 42,
+            finished: false,
+            total_seconds_read: 3600,
+            last_opened_unix: 0,
+            my_rating,
+            community_rating,
+        }
+    }
+
+    #[test]
+    fn render_shelf_grid_and_list_ratings() {
+        use inkwell_core::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
+
+        let b_both = sample_book("both", 5, Some(4.3), 1);
+        let b_mine = sample_book("mine", 4, None, 1);
+        let b_comm = sample_book("comm", 0, Some(3.8), 1);
+        let mut b_unrated = sample_book("none", 0, Some(0.0), 1);
+        b_unrated.finished = true;
+        let b_stack = sample_book("stack", 5, Some(4.9), 3);
+
+        assert_eq!(format_book_rating(&b_both), Some(("5 (4.3)".into(), true, 18)));
+        assert_eq!(format_book_rating(&b_mine), Some(("4".into(), true, 18)));
+        assert_eq!(format_book_rating(&b_comm), Some(("3.8".into(), false, 96)));
+        assert_eq!(format_book_rating(&b_unrated), None);
+
+        let books = vec![b_both, b_mine, b_comm, b_unrated, b_stack];
+
+        // Grid view (3x2 and dense 4x3)
+        for grid in [ShelfGrid::G3x2, ShelfGrid::G4x3] {
+            let mut state = ShelfState::default();
+            state.view_mode = ShelfViewMode::Grid;
+            state.grid = grid;
+            let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+            render_shelf(&mut buf, &books, &state, None, false, None);
+
+            let layout = compute_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT, state.grid, state.list_rows);
+            let dense = layout.rows >= 3;
+            let author_sz = if dense { 15.0 } else { 17.0 };
+            let star_r = if dense { 6.5 } else { 7.0 };
+            let rating_sz = if dense { 14.0 } else { 15.0 };
+
+            // Slot 0 has both -> filled star at ink 18
+            let (sx0, sy0, sw0, _) = card_rect(&layout, DEFAULT_WIDTH as i32, 0);
+            let (_, cy0, meta_x0, meta_w0) = (
+                sx0 + (sw0 - layout.cover_w) / 2,
+                sy0,
+                sx0,
+                sw0,
+            );
+            let title_y0 = cy0 + layout.cover_h + (if dense { 6 } else { 8 });
+            let author_y0 = title_y0 + (if dense { 23 } else { 48 });
+            let tw0 = measure_ui_text(None, "5 (4.3)", rating_sz);
+            let star_cx0 = ((meta_x0 + meta_w0 - tw0 - 4) as f32 - star_r).round() as u32;
+            let star_cy0 = ((author_y0 as f32) + author_sz * 0.5).round() as u32;
+            assert_eq!(buf.pixels[(star_cy0 * DEFAULT_WIDTH + star_cx0) as usize], 18);
+
+            // Slot 2 has community only -> outlined star (center untouched white 255, outer strokes < 255)
+            let (sx2, sy2, sw2, _) = card_rect(&layout, DEFAULT_WIDTH as i32, 2);
+            let cy2 = sy2;
+            let title_y2 = cy2 + layout.cover_h + (if dense { 6 } else { 8 });
+            let author_y2 = title_y2 + (if dense { 23 } else { 48 });
+            let tw2 = measure_ui_text(None, "3.8", rating_sz);
+            let star_cx2 = ((sx2 + sw2 - tw2 - 4) as f32 - star_r).round() as u32;
+            let star_cy2 = ((author_y2 as f32) + author_sz * 0.5).round() as u32;
+            assert_eq!(buf.pixels[(star_cy2 * DEFAULT_WIDTH + star_cx2) as usize], 255);
+            let has_outline = ((star_cy2 - 8)..=(star_cy2 + 8)).any(|py| {
+                ((star_cx2 - 8)..=(star_cx2 + 8))
+                    .any(|px| buf.pixels[(py * DEFAULT_WIDTH + px) as usize] < 255)
+            });
+            assert!(has_outline, "community rating should draw outlined star");
+        }
+
+        // List view
+        let mut list_state = ShelfState::default();
+        list_state.view_mode = ShelfViewMode::List;
+        let mut list_buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_shelf(&mut list_buf, &books, &list_state, None, false, None);
+
+        let layout = compute_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT, list_state.grid, list_state.list_rows);
+        // Row 0 ("42%" badge + "5 (4.3)" filled star)
+        let (rx0, ry0, rw0, rh0) = list_row_rect(&layout, DEFAULT_WIDTH as i32, 0);
+        let badge_w0 = measure_ui_text(None, "42%", 20.0);
+        let rating_tw0 = measure_ui_text(None, "5 (4.3)", 18.0);
+        let star_cx0 = ((rx0 + rw0 - badge_w0 - 16 - rating_tw0 - 5) as f32 - 7.5).round() as u32;
+        let star_cy0 = (ry0 + rh0 / 2) as u32;
+        assert_eq!(list_buf.pixels[(star_cy0 * DEFAULT_WIDTH + star_cx0) as usize], 18);
+
+        // Row 2 ("42%" badge + "3.8" outlined star)
+        let (rx2, ry2, rw2, rh2) = list_row_rect(&layout, DEFAULT_WIDTH as i32, 2);
+        let badge_w2 = measure_ui_text(None, "42%", 20.0);
+        let rating_tw2 = measure_ui_text(None, "3.8", 18.0);
+        let star_cx2 = ((rx2 + rw2 - badge_w2 - 16 - rating_tw2 - 5) as f32 - 7.5).round() as u32;
+        let star_cy2 = (ry2 + rh2 / 2) as u32;
+        assert_eq!(list_buf.pixels[(star_cy2 * DEFAULT_WIDTH + star_cx2) as usize], 255);
+        let has_list_outline = ((star_cy2 - 9)..=(star_cy2 + 9)).any(|py| {
+            ((star_cx2 - 9)..=(star_cx2 + 9))
+                .any(|px| list_buf.pixels[(py * DEFAULT_WIDTH + px) as usize] < 255)
+        });
+        assert!(has_list_outline, "list view community rating should draw outlined star");
     }
 }

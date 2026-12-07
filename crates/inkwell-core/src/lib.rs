@@ -479,6 +479,12 @@ pub struct BookEntry {
     /// Unix timestamp when this book was last opened (for sorting / Series Stack cover selection).
     #[serde(default)]
     pub last_opened_unix: u64,
+    /// User's personal star rating (`0` = unrated, `1..=5` = stars).
+    #[serde(default)]
+    pub my_rating: u8,
+    /// Community average rating (e.g. from Hardcover, `0.0..=5.0`).
+    #[serde(default)]
+    pub community_rating: Option<f32>,
 }
 
 /// Hardware abstraction for Kindle frontlight, battery, and sleep state.

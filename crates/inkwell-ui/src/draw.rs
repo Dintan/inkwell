@@ -486,6 +486,95 @@ pub fn draw_bookmark_icon(
     }
 }
 
+/// Draw a crisp 5-pointed monochrome vector star centered at `(cx, cy)`
+/// with outer radius `r` and inner radius `r * 0.42`.
+pub fn draw_star_icon(buf: &mut GrayBuffer, cx: f32, cy: f32, r: f32, filled: bool, gray: u8) {
+    if !r.is_finite() || r <= 0.5 || !cx.is_finite() || !cy.is_finite() {
+        return;
+    }
+    let inner_r = r * 0.42;
+    let mut verts = [(0.0_f32, 0.0_f32); 10];
+    for (i, slot) in verts.iter_mut().enumerate() {
+        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * (std::f32::consts::PI / 5.0);
+        let rad = if i % 2 == 0 { r } else { inner_r };
+        *slot = (cx + rad * angle.cos(), cy + rad * angle.sin());
+    }
+
+    if filled {
+        // Scanline polygon rasterization inside the 10 vertices with 1px edge anti-aliasing.
+        let min_x = ((cx - r - 1.0).floor() as i32).max(0);
+        let max_x = ((cx + r + 1.0).ceil() as i32).min(buf.width as i32 - 1);
+        let min_y = ((cy - r - 1.0).floor() as i32).max(0);
+        let max_y = ((cy + r + 1.0).ceil() as i32).min(buf.height as i32 - 1);
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+        const SUB_Y: usize = 8;
+        let row_w = (max_x - min_x + 1) as usize;
+        let mut cov = vec![0.0_f32; row_w];
+        for py in min_y..=max_y {
+            cov.fill(0.0);
+            for s in 0..SUB_Y {
+                let sy = (py as f32) + ((s as f32) + 0.5) / (SUB_Y as f32);
+                let mut xs = [0.0_f32; 10];
+                let mut count = 0usize;
+                for i in 0..10 {
+                    let (x0, y0) = verts[i];
+                    let (x1, y1) = verts[(i + 1) % 10];
+                    if (y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy) {
+                        let t = (sy - y0) / (y1 - y0);
+                        xs[count] = x0 + t * (x1 - x0);
+                        count += 1;
+                    }
+                }
+                for i in 1..count {
+                    let key = xs[i];
+                    let mut j = i;
+                    while j > 0 && xs[j - 1] > key {
+                        xs[j] = xs[j - 1];
+                        j -= 1;
+                    }
+                    xs[j] = key;
+                }
+                let mut k = 0;
+                while k + 1 < count {
+                    let xa = xs[k];
+                    let xb = xs[k + 1];
+                    let ix0 = (xa.floor() as i32).max(min_x);
+                    let ix1 = (xb.floor() as i32).min(max_x);
+                    for px in ix0..=ix1 {
+                        let left = xa.max(px as f32);
+                        let right = xb.min((px + 1) as f32);
+                        if right > left {
+                            cov[(px - min_x) as usize] += right - left;
+                        }
+                    }
+                    k += 2;
+                }
+            }
+            for (dx, &c) in cov.iter().enumerate() {
+                if c > 0.0 {
+                    let alpha = ((c / (SUB_Y as f32)) * 255.0).round().clamp(0.0, 255.0) as u8;
+                    if alpha > 0 {
+                        buf.blend_pixel((min_x + dx as i32) as u32, py as u32, gray, alpha);
+                    }
+                }
+            }
+        }
+    } else {
+        let stroke_width = (r * 0.16).clamp(1.2, 2.4);
+        let mut pb = PathBuilder::new();
+        pb.move_to(verts[0].0, verts[0].1);
+        for &(vx, vy) in &verts[1..] {
+            pb.line_to(vx, vy);
+        }
+        pb.close();
+        if let Some(path) = pb.finish() {
+            composite_path(buf, &path, gray, Some(stroke_width));
+        }
+    }
+}
+
 /// Draw a sleek minimalist top-right dog-ear bookmark ribbon anchored at `(x, 0)` with V-notch.
 pub fn draw_top_bookmark_ribbon(buf: &mut GrayBuffer, x: i32, w: i32, h: i32, gray: u8) {
     if w <= 0 || h <= 0 {
@@ -2126,5 +2215,29 @@ mod tests {
         );
         assert_eq!(clamp_rect((100, 10, 20, 20), 100, 100), None);
         assert_eq!(clamp_rect((10, 10, 0, 20), 100, 100), None);
+    }
+
+    #[test]
+    fn draw_star_icon_filled_and_outlined() {
+        let mut filled = GrayBuffer::new(48, 48, 255);
+        draw_star_icon(&mut filled, 24.0, 24.0, 15.0, true, 18);
+        assert_eq!(filled.pixels[(24 * 48 + 24) as usize], 18);
+        // Top outer point at y = 24 - 15 = 9 should have inked pixels nearby
+        assert!(
+            (8..=11).any(|y| filled.pixels[(y * 48 + 24) as usize] < 255),
+            "top tip of filled star should be rasterized"
+        );
+        // Far corner remains white
+        assert_eq!(filled.pixels[0], 255);
+
+        let mut outlined = GrayBuffer::new(48, 48, 255);
+        draw_star_icon(&mut outlined, 24.0, 24.0, 15.0, false, 96);
+        // Center stays unfilled background
+        assert_eq!(outlined.pixels[(24 * 48 + 24) as usize], 255);
+        // Perimeter has strokes
+        assert!(
+            outlined.pixels.iter().any(|&p| p < 255),
+            "outlined star should draw antialiased edges"
+        );
     }
 }

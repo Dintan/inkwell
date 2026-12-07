@@ -6,19 +6,28 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const LISTEN_PORT: u16 = 8080;
 const MAX_UPLOAD_BYTES: usize = 256 * 1024 * 1024; // 256 MiB safety cap
 
+/// Shared bridge between the `:8080` WiFi web UI and the main Inkwell app loop.
+#[derive(Debug, Clone, Default)]
+pub struct WebSyncBridge {
+    pub hardcover_token: Option<String>,
+    pub goodreads_csv: String,
+    pub token_updated: bool,
+    pub fetch_ratings_requested: bool,
+}
+
 const UPLOAD_HTML: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Inkwell — Wireless EPUB Transfer</title>
+<title>Inkwell — Wireless Transfer &amp; Sync</title>
 <style>
   :root { color-scheme: light; }
   * { box-sizing: border-box; }
@@ -28,44 +37,109 @@ const UPLOAD_HTML: &str = r#"<!DOCTYPE html>
     background: #f7f6f2; color: #141414;
     display: flex; justify-content: center;
   }
-  main { width: 100%; max-width: 560px; }
+  main { width: 100%; max-width: 580px; }
   h1 { font-size: 24px; letter-spacing: -0.02em; margin: 0 0 6px; }
-  p.sub { color: #555; margin: 0 0 24px; font-size: 14px; }
+  h2 { font-size: 17px; margin: 0 0 6px; }
+  p.sub { color: #555; margin: 0 0 22px; font-size: 14px; }
   #drop {
     display: block; width: 100%;
     border: 2px dashed #141414; border-radius: 16px;
-    background: #fff; padding: 52px 24px; text-align: center;
+    background: #fff; padding: 48px 24px; text-align: center;
     cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease;
   }
   #drop:hover, #drop.drag { background: #efede6; }
   #drop strong { display: block; font-size: 16px; margin-bottom: 8px; }
   #drop span { display: block; color: #666; font-size: 13px; }
   input[type=file] { display: none; }
-  #log { margin-top: 20px; list-style: none; padding: 0; }
+  #log { margin-top: 16px; list-style: none; padding: 0; }
   #log li {
     background: #fff; border: 1px solid #ddd; border-radius: 10px;
     padding: 10px 14px; margin-bottom: 8px; font-size: 14px;
     display: flex; justify-content: space-between; gap: 12px;
   }
+  .card {
+    margin-top: 24px; background: #fff; border: 1px solid #ddd;
+    border-radius: 16px; padding: 20px 22px;
+  }
+  .row { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+  input[type=password], input[type=text] {
+    flex: 1 1 240px; padding: 10px 12px; border: 1px solid #bbb;
+    border-radius: 10px; font-size: 14px; background: #faf9f5;
+  }
+  button, a.btn {
+    display: inline-block; padding: 10px 16px; border-radius: 10px;
+    background: #141414; color: #fff; font-size: 14px; font-weight: 600;
+    border: none; cursor: pointer; text-decoration: none; text-align: center;
+  }
+  button.secondary, a.btn.secondary {
+    background: #efede6; color: #141414; border: 1px solid #ccc;
+  }
+  .status { margin-top: 10px; font-size: 13px; color: #555; }
   .ok { color: #1b6b2f; font-weight: 600; }
   .err { color: #a12020; font-weight: 600; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Inkwell Wireless Transfer</h1>
-  <p class="sub">Drop <code>.epub</code> books below to copy them directly to your Kindle library.</p>
+  <h1>Inkwell Wireless Transfer &amp; Sync</h1>
+  <p class="sub">Drop <code>.epub</code> books below, connect Hardcover.app for live sync + ratings, or export a Goodreads CSV.</p>
   <label id="drop" for="picker">
     <strong>Drop EPUB files here or click to browse</strong>
     <span>Files appear on your Inkwell shelf automatically.</span>
     <input id="picker" type="file" accept=".epub,application/epub+zip" multiple>
   </label>
   <ul id="log"></ul>
+
+  <div class="card">
+    <h2>Hardcover.app &amp; Goodreads Export</h2>
+    <p class="sub" style="margin-bottom:8px;">Paste your API token from <code>hardcover.app/account/api</code> to auto-sync Currently Reading, progress, 1&#8211;5&#9733; ratings, and fetch Shelf community ratings.</p>
+    <div class="row">
+      <input id="hcToken" type="password" placeholder="Paste Hardcover API token (Bearer)...">
+      <button id="saveToken" type="button">Save Token &amp; Fetch Ratings</button>
+    </div>
+    <div class="row">
+      <a class="btn secondary" href="/export/goodreads.csv">Download Goodreads / StoryGraph CSV</a>
+    </div>
+    <div id="syncStatus" class="status">Status: checking...</div>
+  </div>
 </main>
 <script>
 const drop = document.getElementById('drop');
 const picker = document.getElementById('picker');
 const log = document.getElementById('log');
+const tokenInput = document.getElementById('hcToken');
+const saveBtn = document.getElementById('saveToken');
+const syncStatus = document.getElementById('syncStatus');
+
+async function refreshSyncStatus() {
+  try {
+    const r = await fetch('/api/sync-status');
+    if (r.ok) {
+      const txt = await r.text();
+      syncStatus.textContent = txt;
+    }
+  } catch (e) {}
+}
+refreshSyncStatus();
+
+saveBtn.addEventListener('click', async () => {
+  const val = tokenInput.value.trim();
+  syncStatus.textContent = 'Saving token & fetching community ratings...';
+  try {
+    const r = await fetch('/api/hardcover-token', { method: 'POST', body: val });
+    if (r.ok) {
+      syncStatus.textContent = await r.text();
+      syncStatus.className = 'status ok';
+      tokenInput.value = '';
+    } else {
+      syncStatus.textContent = 'Failed (' + r.status + ')';
+      syncStatus.className = 'status err';
+    }
+  } catch (e) {
+    syncStatus.textContent = 'Network error';
+    syncStatus.className = 'status err';
+  }
+});
 
 async function uploadFiles(files) {
   for (const f of files) {
@@ -118,7 +192,7 @@ pub struct UploadServer {
 }
 
 impl UploadServer {
-    pub fn start(library_dir: PathBuf) -> Result<Self> {
+    pub fn start(library_dir: PathBuf, bridge: Arc<Mutex<WebSyncBridge>>) -> Result<Self> {
         let listener = TcpListener::bind(("0.0.0.0", LISTEN_PORT))
             .with_context(|| format!("Failed to bind upload server on 0.0.0.0:{LISTEN_PORT}"))?;
         listener
@@ -137,7 +211,7 @@ impl UploadServer {
                 while !stop_bg.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _addr)) => {
-                            if let Err(err) = handle_client(stream, &library_dir) {
+                            if let Err(err) = handle_client(stream, &library_dir, &bridge) {
                                 warn!("Upload HTTP request error: {err}");
                             }
                         }
@@ -186,7 +260,11 @@ fn detect_lan_ip() -> Option<String> {
     Some(addr.ip().to_string())
 }
 
-fn handle_client(mut stream: TcpStream, library_dir: &Path) -> Result<()> {
+fn handle_client(
+    mut stream: TcpStream,
+    library_dir: &Path,
+    bridge: &Arc<Mutex<WebSyncBridge>>,
+) -> Result<()> {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
@@ -236,6 +314,52 @@ fn handle_client(mut stream: TcpStream, library_dir: &Path) -> Result<()> {
         return Ok(());
     }
 
+    if method == "GET" && target.starts_with("/api/sync-status") {
+        let msg = if let Ok(g) = bridge.lock() {
+            if g.hardcover_token.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                "Hardcover connected (auto-sync active)"
+            } else {
+                "Hardcover not connected"
+            }
+        } else {
+            "Unavailable"
+        };
+        send_response(&mut stream, "200 OK", "text/plain; charset=utf-8", msg.as_bytes())?;
+        return Ok(());
+    }
+
+    if method == "GET" && target.starts_with("/export/goodreads.csv") {
+        let csv_bytes = bridge
+            .lock()
+            .map(|g| g.goodreads_csv.clone().into_bytes())
+            .unwrap_or_default();
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/csv; charset=utf-8\r\nContent-Disposition: attachment; filename=\"inkwell_goodreads_export.csv\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            csv_bytes.len()
+        );
+        stream.write_all(header.as_bytes())?;
+        stream.write_all(&csv_bytes)?;
+        stream.flush()?;
+        return Ok(());
+    }
+
+    if method == "POST" && target.starts_with("/api/hardcover-token") {
+        let body = read_exact_body(&mut stream, &header_buf, header_end + 4, content_length.min(4096))?;
+        let token = String::from_utf8_lossy(&body).trim().to_string();
+        if let Ok(mut g) = bridge.lock() {
+            g.hardcover_token = if token.is_empty() { None } else { Some(token.clone()) };
+            g.token_updated = true;
+            g.fetch_ratings_requested = !token.is_empty();
+        }
+        let reply = if token.is_empty() {
+            "Hardcover token cleared."
+        } else {
+            "Token saved! Fetching community ratings on Kindle in background..."
+        };
+        send_response(&mut stream, "200 OK", "text/plain; charset=utf-8", reply.as_bytes())?;
+        return Ok(());
+    }
+
     if method == "POST" && target.starts_with("/upload") {
         if content_length == 0 {
             send_response(&mut stream, "400 Bad Request", "text/plain", b"Empty upload")?;
@@ -250,24 +374,7 @@ fn handle_client(mut stream: TcpStream, library_dir: &Path) -> Result<()> {
         let decoded_name = percent_decode(&raw_name);
         let safe_name = sanitize_epub_filename(&decoded_name);
 
-        let body_start = header_end + 4;
-        let mut body = Vec::with_capacity(content_length);
-        if body_start < header_buf.len() {
-            let take = (header_buf.len() - body_start).min(content_length);
-            body.extend_from_slice(&header_buf[body_start..body_start + take]);
-        }
-
-        let mut buf = [0u8; 16384];
-        while body.len() < content_length {
-            let rem = content_length - body.len();
-            let to_read = rem.min(buf.len());
-            let n = stream.read(&mut buf[..to_read])?;
-            if n == 0 {
-                break;
-            }
-            body.extend_from_slice(&buf[..n]);
-        }
-
+        let body = read_exact_body(&mut stream, &header_buf, header_end + 4, content_length)?;
         if body.len() != content_length {
             send_response(&mut stream, "400 Bad Request", "text/plain", b"Incomplete upload")?;
             return Ok(());
@@ -286,6 +393,30 @@ fn handle_client(mut stream: TcpStream, library_dir: &Path) -> Result<()> {
 
     send_response(&mut stream, "404 Not Found", "text/plain", b"Not Found")?;
     Ok(())
+}
+
+fn read_exact_body(
+    stream: &mut TcpStream,
+    header_buf: &[u8],
+    body_start: usize,
+    content_length: usize,
+) -> Result<Vec<u8>> {
+    let mut body = Vec::with_capacity(content_length);
+    if body_start < header_buf.len() {
+        let take = (header_buf.len() - body_start).min(content_length);
+        body.extend_from_slice(&header_buf[body_start..body_start + take]);
+    }
+    let mut buf = [0u8; 16384];
+    while body.len() < content_length {
+        let rem = content_length - body.len();
+        let to_read = rem.min(buf.len());
+        let n = stream.read(&mut buf[..to_read])?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&buf[..n]);
+    }
+    Ok(body)
 }
 
 fn send_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) -> Result<()> {

@@ -3,10 +3,10 @@
 use crate::draw::{
     clamp_rect, draw_battery_icon, draw_bookmark_icon, draw_chapter_ticked_slider,
     draw_chevron_icon, draw_cover_image, draw_folded_dog_ear, draw_hardcover_spine_crease,
-    draw_hline, draw_moon_icon, draw_search_icon, draw_toc_icon, draw_ui_text, draw_ui_text_bold,
-    draw_ui_text_centered, draw_ui_text_centered_bold, draw_ui_text_right, draw_vline, fill_rect,
-    fill_rounded_rect, fill_top_rounded_rect, stroke_rect, stroke_rounded_rect,
-    stroke_top_rounded_rect, wrap_ui_text, UiFont,
+    draw_hline, draw_moon_icon, draw_search_icon, draw_star_icon, draw_toc_icon, draw_ui_text,
+    draw_ui_text_bold, draw_ui_text_centered, draw_ui_text_centered_bold, draw_ui_text_right,
+    draw_vline, fill_rect, fill_rounded_rect, fill_top_rounded_rect, stroke_rect,
+    stroke_rounded_rect, stroke_top_rounded_rect, wrap_ui_text, UiFont,
 };
 use inkwell_core::{GrayBuffer, Rect};
 
@@ -1148,9 +1148,17 @@ pub fn render_landscape_sleep_spread(
 pub enum ColophonAction {
     BackToPage,
     ReturnToLibrary,
+    SetRating(u8),
 }
 
-fn compute_colophon_layout(width: u32, height: u32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+#[derive(Debug, Clone, Copy)]
+struct ColophonLayout {
+    back_btn: (i32, i32, i32, i32),
+    library_btn: (i32, i32, i32, i32),
+    star_boxes: [(i32, i32, i32, i32); 5],
+}
+
+fn compute_colophon_layout(width: u32, height: u32) -> ColophonLayout {
     let w = width as i32;
     let h = height as i32;
     let pill_h = 64;
@@ -1161,16 +1169,35 @@ fn compute_colophon_layout(width: u32, height: u32) -> ((i32, i32, i32, i32), (i
     let pill_y = (h - 196).max((h * 72) / 100);
     let back_btn = (start_x, pill_y, pill_w, pill_h);
     let library_btn = (start_x + pill_w + gap, pill_y, pill_w, pill_h);
-    (back_btn, library_btn)
+
+    let star_sz = 48;
+    let stars_x0 = (w - 5 * star_sz) / 2;
+    let stars_y = pill_y - (h / 9).clamp(124, 176);
+    let star_boxes = [
+        (stars_x0, stars_y, star_sz, star_sz),
+        (stars_x0 + star_sz, stars_y, star_sz, star_sz),
+        (stars_x0 + star_sz * 2, stars_y, star_sz, star_sz),
+        (stars_x0 + star_sz * 3, stars_y, star_sz, star_sz),
+        (stars_x0 + star_sz * 4, stars_y, star_sz, star_sz),
+    ];
+
+    ColophonLayout {
+        back_btn,
+        library_btn,
+        star_boxes,
+    }
 }
 
 /// Render an editorial End-of-Book Colophon / Endpaper screen.
+#[allow(clippy::too_many_arguments)]
 pub fn render_book_colophon(
     buf: &mut GrayBuffer,
     title: &str,
     author: &str,
     total_pages: usize,
     est_minutes: u32,
+    my_rating: u8,
+    community_rating: Option<f32>,
     font: Option<&UiFont>,
 ) {
     let w = buf.width as i32;
@@ -1253,10 +1280,54 @@ pub fn render_book_colophon(
         Some(w - 180),
     );
 
+    let layout = compute_colophon_layout(buf.width, buf.height);
+
+    // Optional muted community rating line above the 5 interactive stars
+    if let Some(c) = community_rating.filter(|&v| v.is_finite() && v > 0.0) {
+        let comm_text = format!("Community · {c:.1} / 5");
+        draw_ui_text_centered(
+            buf,
+            font,
+            &comm_text,
+            w / 2,
+            layout.star_boxes[0].1 - 30,
+            18.0,
+            108,
+            Some(w - 180),
+        );
+    }
+
+    // Interactive row of 5 star hit-boxes (48x48 spacing, r = 15.0)
+    let rated = my_rating.min(5);
+    for (idx, &(bx, by, bw, bh)) in layout.star_boxes.iter().enumerate() {
+        let filled = (idx as u8) + 1 <= rated;
+        let gray = if filled { 18 } else { 136 };
+        let cx = (bx as f32) + (bw as f32) * 0.5;
+        let cy = (by as f32) + (bh as f32) * 0.5;
+        draw_star_icon(buf, cx, cy, 15.0, filled, gray);
+    }
+
+    // Caption below stars
+    let rating_caption = if rated > 0 {
+        format!("Your rating · {rated} / 5")
+    } else {
+        "Tap stars to rate".to_string()
+    };
+    let caption_ink = if rated > 0 { 52 } else { 108 };
+    draw_ui_text_centered(
+        buf,
+        font,
+        &rating_caption,
+        w / 2,
+        layout.star_boxes[0].1 + layout.star_boxes[0].3 + 10,
+        18.0,
+        caption_ink,
+        Some(w - 180),
+    );
+
     // Two centered modern pills: < Back to Book | Return to Library
-    let (back_btn, library_btn) = compute_colophon_layout(buf.width, buf.height);
-    draw_hud_pill(buf, back_btn, "< Back to Book", false, font);
-    draw_hud_pill(buf, library_btn, "Return to Library", true, font);
+    draw_hud_pill(buf, layout.back_btn, "< Back to Book", false, font);
+    draw_hud_pill(buf, layout.library_btn, "Return to Library", true, font);
 }
 
 fn colophon_hit_test_with_rect(
@@ -1265,19 +1336,27 @@ fn colophon_hit_test_with_rect(
     x: u32,
     y: u32,
 ) -> Option<(ColophonAction, Option<Rect>)> {
-    let (back_btn, library_btn) = compute_colophon_layout(width, height);
+    let layout = compute_colophon_layout(width, height);
     let ix = x as i32;
     let iy = y as i32;
-    if in_rect(back_btn, ix, iy) {
+    for (idx, &star_box) in layout.star_boxes.iter().enumerate() {
+        if in_rect(star_box, ix, iy) {
+            return Some((
+                ColophonAction::SetRating((idx + 1) as u8),
+                clamp_rect(star_box, width, height),
+            ));
+        }
+    }
+    if in_rect(layout.back_btn, ix, iy) {
         return Some((
             ColophonAction::BackToPage,
-            clamp_rect(back_btn, width, height),
+            clamp_rect(layout.back_btn, width, height),
         ));
     }
-    if in_rect(library_btn, ix, iy) {
+    if in_rect(layout.library_btn, ix, iy) {
         return Some((
             ColophonAction::ReturnToLibrary,
-            clamp_rect(library_btn, width, height),
+            clamp_rect(layout.library_btn, width, height),
         ));
     }
     None
@@ -1359,38 +1438,86 @@ mod tests {
 
     #[test]
     fn book_colophon_renders_and_hit_tests() {
-        let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
-        render_book_colophon(&mut buf, "Empire of Silence", "Christopher Ruocchio", 612, 510, None);
-        // Off-white paper canvas
-        assert_eq!(buf.pixels[0], 250);
+        for &(w, h) in &[(DEFAULT_WIDTH, DEFAULT_HEIGHT), (1448, 1072)] {
+            let mut buf = GrayBuffer::new(w, h, 255);
+            render_book_colophon(
+                &mut buf,
+                "Empire of Silence",
+                "Christopher Ruocchio",
+                612,
+                510,
+                3,
+                Some(4.5),
+                None,
+            );
+            // Off-white paper canvas
+            assert_eq!(buf.pixels[0], 250);
 
-        let (back_btn, lib_btn) = compute_colophon_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT);
-        assert_eq!(
-            colophon_hit_test(
-                DEFAULT_WIDTH,
-                DEFAULT_HEIGHT,
-                (back_btn.0 + back_btn.2 / 2) as u32,
-                (back_btn.1 + back_btn.3 / 2) as u32,
-            ),
-            Some(ColophonAction::BackToPage)
+            let layout = compute_colophon_layout(w, h);
+            let back_btn = layout.back_btn;
+            let lib_btn = layout.library_btn;
+            assert_eq!(
+                colophon_hit_test(
+                    w,
+                    h,
+                    (back_btn.0 + back_btn.2 / 2) as u32,
+                    (back_btn.1 + back_btn.3 / 2) as u32,
+                ),
+                Some(ColophonAction::BackToPage)
+            );
+            assert_eq!(
+                colophon_hit_test(
+                    w,
+                    h,
+                    (lib_btn.0 + lib_btn.2 / 2) as u32,
+                    (lib_btn.1 + lib_btn.3 / 2) as u32,
+                ),
+                Some(ColophonAction::ReturnToLibrary)
+            );
+            assert!(colophon_hit_rect(w, h, (lib_btn.0 + 10) as u32, (lib_btn.1 + 10) as u32).is_some());
+
+            // Interactive 1..=5 star hit-boxes + filled vs outlined star pixels
+            for (idx, &star_box) in layout.star_boxes.iter().enumerate() {
+                let star_num = (idx + 1) as u8;
+                let cx = (star_box.0 + star_box.2 / 2) as u32;
+                let cy = (star_box.1 + star_box.3 / 2) as u32;
+                assert_eq!(
+                    colophon_hit_test(w, h, cx, cy),
+                    Some(ColophonAction::SetRating(star_num))
+                );
+                assert_eq!(
+                    colophon_hit_rect(w, h, cx, cy),
+                    clamp_rect(star_box, w, h)
+                );
+                let center_px = buf.pixels[(cy * w + cx) as usize];
+                if star_num <= 3 {
+                    assert_eq!(center_px, 18, "star {star_num} should be filled (18)");
+                } else {
+                    assert_eq!(center_px, 250, "star {star_num} should be outlined");
+                }
+            }
+
+            assert_eq!(colophon_hit_test(w, h, 100, 100), None);
+        }
+
+        // Unrated colophon leaves all 5 star centers untouched (250)
+        let mut unrated_buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_book_colophon(
+            &mut unrated_buf,
+            "Dune",
+            "Frank Herbert",
+            520,
+            420,
+            0,
+            None,
+            None,
         );
-        assert_eq!(
-            colophon_hit_test(
-                DEFAULT_WIDTH,
-                DEFAULT_HEIGHT,
-                (lib_btn.0 + lib_btn.2 / 2) as u32,
-                (lib_btn.1 + lib_btn.3 / 2) as u32,
-            ),
-            Some(ColophonAction::ReturnToLibrary)
-        );
-        assert!(colophon_hit_rect(
-            DEFAULT_WIDTH,
-            DEFAULT_HEIGHT,
-            (lib_btn.0 + 10) as u32,
-            (lib_btn.1 + 10) as u32,
-        )
-        .is_some());
-        assert_eq!(colophon_hit_test(DEFAULT_WIDTH, DEFAULT_HEIGHT, 100, 100), None);
+        let layout = compute_colophon_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        for &star_box in &layout.star_boxes {
+            let cx = (star_box.0 + star_box.2 / 2) as u32;
+            let cy = (star_box.1 + star_box.3 / 2) as u32;
+            assert_eq!(unrated_buf.pixels[(cy * DEFAULT_WIDTH + cx) as usize], 250);
+        }
     }
 
     #[test]
