@@ -3,10 +3,11 @@
 //! and centered Kindle-style Last-Read quick-resume cover.
 
 use crate::draw::{
-    clamp_rect, draw_battery_icon, draw_chevron_icon, draw_cover_image, draw_hline,
-    draw_refresh_icon, draw_search_icon, draw_ui_text, draw_ui_text_bold, draw_ui_text_centered,
-    draw_ui_text_centered_bold, draw_ui_text_right, fill_rounded_rect, measure_ui_text,
-    measure_ui_text_bold, stroke_rect, stroke_rounded_rect, wrap_ui_text, UiFont,
+    clamp_rect, draw_battery_icon, draw_chevron_icon, draw_cover_image,
+    draw_hardcover_spine_crease, draw_hline, draw_refresh_icon, draw_search_icon, draw_stats_icon,
+    draw_ui_text, draw_ui_text_bold, draw_ui_text_centered, draw_ui_text_centered_bold,
+    draw_ui_text_right, fill_rect, fill_rounded_rect, measure_ui_text, measure_ui_text_bold,
+    stroke_rect, stroke_rounded_rect, wrap_ui_text, UiFont,
 };
 use inkwell_core::{BookEntry, GrayBuffer, Rect};
 
@@ -48,6 +49,18 @@ impl ShelfGrid {
             Self::G2x2 => (2, 2),
             Self::G3x2 => (3, 2),
             Self::G4x3 => (4, 3),
+        }
+    }
+
+    pub fn dims_for(self, width: u32, height: u32) -> (usize, usize) {
+        if width > height {
+            match self {
+                Self::G2x2 => (4, 1),
+                Self::G3x2 => (4, 2),
+                Self::G4x3 => (6, 2),
+            }
+        } else {
+            self.dims()
         }
     }
 
@@ -133,6 +146,16 @@ impl ShelfState {
             ShelfViewMode::Grid => self.grid.count(),
         }
     }
+
+    pub fn items_per_page_for(&self, width: u32, height: u32) -> usize {
+        match self.view_mode {
+            ShelfViewMode::List => self.list_rows.clamp(4, 12),
+            ShelfViewMode::Grid => {
+                let (c, r) = self.grid.dims_for(width, height);
+                c * r
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +164,8 @@ pub enum ShelfAction {
     ResumeLastBook,
     OpenSearch,
     ClearSearch,
+    ClearFilter,
+    OpenStats,
     ToggleReadingFilter,
     OpenAuthorFilter,
     OpenSeriesFilter,
@@ -166,6 +191,8 @@ struct ShelfLayout {
     grid_top: i32,
     list_top: i32,
     list_row_h: i32,
+    back_btn: (i32, i32, i32, i32),
+    stats_btn: (i32, i32, i32, i32),
     refresh_btn: (i32, i32, i32, i32),
     settings_btn: (i32, i32, i32, i32),
     search_btn: (i32, i32, i32, i32),
@@ -183,7 +210,7 @@ struct ShelfLayout {
 fn compute_layout(width: u32, height: u32, grid: ShelfGrid, list_rows: usize) -> ShelfLayout {
     let w = width as i32;
     let h = height as i32;
-    let (cols, rows) = grid.dims();
+    let (cols, rows) = grid.dims_for(width, height);
 
     // Unified Swiss-grid outer margins: every grid size aligns flush to MARGIN_X on left & right.
     let col_gap = if cols >= 4 { 24 } else { 28 };
@@ -202,18 +229,13 @@ fn compute_layout(width: u32, height: u32, grid: ShelfGrid, list_rows: usize) ->
 
     let max_cover_h = ((content_h - (rows as i32 + 1) * min_gap) / rows as i32 - meta_h).max(120);
     let (cover_w, cover_h) = if cols == 2 {
-        // 2x2: keep true book aspect ratio centered inside a full-width framed card slot
+        // Portrait 2x2: keep true book aspect ratio centered inside a full-width framed card slot
         let pad_cover_h = (max_cover_h - 18).max(120);
         let cw = (slot_w - 28).min(((pad_cover_h as f32) * COVER_ASPECT).floor() as i32);
         let ch = ((cw as f32) / COVER_ASPECT).round() as i32;
         (cw, ch)
-    } else if cols >= 4 {
-        // 4x3: fill exact slot width edge-to-edge while keeping height within 3 clean rows
-        let cw = slot_w;
-        let ch = max_cover_h.min(((cw as f32) / COVER_ASPECT).round() as i32);
-        (cw, ch)
     } else {
-        // 3x2: fills exact slot width edge-to-edge at natural 0.74 aspect ratio
+        // Lock natural 0.74 portrait cover aspect ratio in every grid mode (portrait & landscape)
         let cw = slot_w.min(((max_cover_h as f32) * COVER_ASPECT).floor() as i32);
         let ch = ((cw as f32) / COVER_ASPECT).round() as i32;
         (cw, ch)
@@ -234,11 +256,13 @@ fn compute_layout(width: u32, height: u32, grid: ShelfGrid, list_rows: usize) ->
     let list_rows_clamped = list_rows.clamp(4, 12) as i32;
     let list_row_h = (list_avail_h / list_rows_clamped).max(68);
 
-    // Airy header: circular icon pills on right (64x64)
+    // Airy header: back pill on left + circular icon pills on right (64x64)
     let icon_sz = 64;
     let icon_y = (HEADER_H - icon_sz) / 2 + 4;
+    let back_btn = (MARGIN_X, icon_y, 148, 56);
     let settings_btn = (w - MARGIN_X - icon_sz, icon_y, icon_sz, icon_sz);
     let refresh_btn = (settings_btn.0 - 16 - icon_sz, icon_y, icon_sz, icon_sz);
+    let stats_btn = (refresh_btn.0 - 16 - icon_sz, icon_y, icon_sz, icon_sz);
 
     // Floating Search & Filter Pill Row (Search + Reading + Authors + Series + Sort)
     let pill_h = 56;
@@ -285,6 +309,8 @@ fn compute_layout(width: u32, height: u32, grid: ShelfGrid, list_rows: usize) ->
         grid_top,
         list_top,
         list_row_h,
+        back_btn,
+        stats_btn,
         refresh_btn,
         settings_btn,
         search_btn,
@@ -362,23 +388,8 @@ pub fn render_shelf(
     let layout = compute_layout(buf.width, buf.height, state.grid, state.list_rows);
 
     // --- Airy Header (no grid walls!) ---
-    let title_y = 28;
-    draw_ui_text_bold(buf, font, "Library", MARGIN_X, title_y, 38.0, 12, None);
-    let count_str = format!("{} books", books.len());
-    let title_w = measure_ui_text_bold(font, "Library", 38.0);
-    draw_ui_text(
-        buf,
-        font,
-        &count_str,
-        MARGIN_X + title_w + 18,
-        title_y + 13,
-        22.0,
-        118,
-        None,
-    );
-
-    // Live clock + battery indicator tucked cleanly to the left of Refresh pill
-    let (rx, ry, rw, rh) = layout.refresh_btn;
+    // Live clock + battery indicator tucked cleanly to the left of Stats pill
+    let (stx, sty, stw, sth) = layout.stats_btn;
     let bat_pct = state.battery_percent.min(100);
     let bat_label = if state.clock_text.is_empty() {
         format!("{}%", bat_pct)
@@ -387,8 +398,93 @@ pub fn render_shelf(
     };
     let bat_icon_w = 34;
     let bat_icon_h = 17;
-    let bat_icon_x = rx - 22 - bat_icon_w;
-    let bat_icon_y = ry + (rh - bat_icon_h) / 2;
+    let bat_icon_x = stx - 22 - bat_icon_w;
+    let bat_icon_y = sty + (sth - bat_icon_h) / 2;
+    let bat_label_w = measure_ui_text(font, &bat_label, 19.0);
+    let status_left = bat_icon_x - 8 - bat_label_w;
+
+    let count_str = format!("{} books", books.len());
+    if !matches!(state.filter, ShelfFilter::All) {
+        let (bx, by, bw, bh) = layout.back_btn;
+        let br = (bh as f32) * 0.5;
+        fill_rounded_rect(buf, bx as f32, by as f32, bw as f32, bh as f32, br, 238);
+        stroke_rounded_rect(buf, bx as f32, by as f32, bw as f32, bh as f32, br, 1.5, 192);
+        draw_chevron_icon(buf, (bx + 26) as f32, (by + bh / 2) as f32, 8.5, false, 22);
+        draw_ui_text_centered(
+            buf,
+            font,
+            "Library",
+            bx + bw / 2 + 10,
+            by + (bh - 22) / 2,
+            22.0,
+            20,
+            Some(bw - 38),
+        );
+
+        let group_title = match &state.filter {
+            ShelfFilter::Series(s) => s.as_str(),
+            ShelfFilter::Author(a) => a.as_str(),
+            ShelfFilter::Reading => "Reading",
+            ShelfFilter::All => "Library",
+        };
+        let group_x = bx + bw + 18;
+        let avail_w = (status_left - 20 - group_x).max(0);
+        let count_w = measure_ui_text(font, &count_str, 20.0);
+        if avail_w >= count_w + 80 {
+            let max_title_w = avail_w - count_w - 14;
+            draw_ui_text_bold(
+                buf,
+                font,
+                group_title,
+                group_x,
+                by + (bh - 32) / 2,
+                32.0,
+                12,
+                Some(max_title_w),
+            );
+            let actual_title_w = measure_ui_text_bold(font, group_title, 32.0).min(max_title_w);
+            draw_ui_text(
+                buf,
+                font,
+                &count_str,
+                group_x + actual_title_w + 14,
+                by + (bh - 20) / 2 + 3,
+                20.0,
+                118,
+                None,
+            );
+        } else if avail_w > 40 {
+            draw_ui_text_bold(
+                buf,
+                font,
+                group_title,
+                group_x,
+                by + (bh - 32) / 2,
+                32.0,
+                12,
+                Some(avail_w),
+            );
+        }
+    } else {
+        let title_y = 28;
+        draw_ui_text_bold(buf, font, "Library", MARGIN_X, title_y, 38.0, 12, None);
+        let title_w = measure_ui_text_bold(font, "Library", 38.0);
+        let count_x = MARGIN_X + title_w + 18;
+        let count_max_w = (status_left - 20 - count_x).max(0);
+        if count_max_w > 24 {
+            draw_ui_text(
+                buf,
+                font,
+                &count_str,
+                count_x,
+                title_y + 13,
+                22.0,
+                118,
+                Some(count_max_w),
+            );
+        }
+    }
+
     draw_battery_icon(
         buf,
         bat_icon_x,
@@ -399,19 +495,24 @@ pub fn render_shelf(
         state.is_charging,
         64,
     );
-    let _ = measure_ui_text(font, &bat_label, 19.0);
     draw_ui_text_right(
         buf,
         font,
         &bat_label,
         bat_icon_x - 8,
-        ry + (rh - 19) / 2,
+        sty + (sth - 19) / 2,
         19.0,
         88,
         None,
     );
 
+    // Reading Stats circular pill button
+    fill_rounded_rect(buf, stx as f32, sty as f32, stw as f32, sth as f32, (sth as f32) * 0.5, 236);
+    stroke_rounded_rect(buf, stx as f32, sty as f32, stw as f32, sth as f32, (sth as f32) * 0.5, 1.5, 192);
+    draw_stats_icon(buf, (stx + stw / 2) as f32, (sty + sth / 2) as f32, 13.0, 24);
+
     // Refresh circular pill button
+    let (rx, ry, rw, rh) = layout.refresh_btn;
     fill_rounded_rect(buf, rx as f32, ry as f32, rw as f32, rh as f32, (rh as f32) * 0.5, 236);
     stroke_rounded_rect(buf, rx as f32, ry as f32, rw as f32, rh as f32, (rh as f32) * 0.5, 1.5, 192);
     draw_refresh_icon(buf, (rx + rw / 2) as f32, (ry + rh / 2) as f32, 13.0, 24);
@@ -504,7 +605,7 @@ pub fn render_shelf(
     }
 
     // --- Grid or List view ---
-    let per_page = state.items_per_page().max(1);
+    let per_page = state.items_per_page_for(buf.width, buf.height).max(1);
     let total_pages = books.len().div_ceil(per_page).max(1);
     let page = state.page.min(total_pages - 1);
     let start = page * per_page;
@@ -516,12 +617,27 @@ pub fn render_shelf(
                 let (rx, ry, rw, rh) = list_row_rect(&layout, w, slot);
                 let author = normalize_author(&book.author);
                 let display_title = clean_display_title(&book.title);
+                let is_stack = book.stack_count >= 2;
+                let row_title = if is_stack {
+                    book.series
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(display_title)
+                } else {
+                    display_title
+                };
 
-                // Miniature cover thumbnail on the left
+                // Miniature cover thumbnail on the left (with subtle double-edge offset for Series Stacks)
                 let thumb_h = (rh - 22).clamp(64, 92);
                 let thumb_w = ((thumb_h as f32) * COVER_ASPECT).round() as i32;
                 let tx = rx;
                 let ty = ry + (rh - thumb_h) / 2;
+                if is_stack {
+                    fill_rect(buf, tx + 6, ty - 5, thumb_w, thumb_h, 238);
+                    stroke_rect(buf, tx + 6, ty - 5, thumb_w, thumb_h, 1, 165);
+                    fill_rect(buf, tx + 3, ty - 2, thumb_w, thumb_h, 246);
+                    stroke_rect(buf, tx + 3, ty - 2, thumb_w, thumb_h, 1, 150);
+                }
                 let drew_cover = book
                     .cover_bytes
                     .as_deref()
@@ -530,10 +646,37 @@ pub fn render_shelf(
                 if !drew_cover {
                     fill_rounded_rect(buf, tx as f32, ty as f32, thumb_w as f32, thumb_h as f32, 3.0, 240);
                 }
+                draw_hardcover_spine_crease(buf, tx, ty, thumb_w, thumb_h);
                 stroke_rect(buf, tx, ty, thumb_w, thumb_h, 1, 175);
 
-                // Right-aligned progress badge if started
-                let right_reserve = if book.last_chapter > 0 || book.last_page > 0 { 116 } else { 16 };
+                // Right-aligned Series Stack pill or progress badge
+                let stack_pill = if is_stack {
+                    let label = format!("{} books >", book.stack_count);
+                    let pw = (measure_ui_text(font, &label, 18.0) + 28).max(118);
+                    Some((label, pw))
+                } else {
+                    None
+                };
+                let list_badge = if !is_stack {
+                    if book.finished {
+                        Some("Done".to_string())
+                    } else if book.progress_percent > 0 {
+                        Some(format!("{}%", book.progress_percent.min(100)))
+                    } else if book.last_chapter > 0 || book.last_page > 0 {
+                        Some(format!("Ch {}", book.last_chapter + 1))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let right_reserve = if let Some((_, pw)) = &stack_pill {
+                    pw + 24
+                } else if list_badge.is_some() {
+                    116
+                } else {
+                    16
+                };
                 let text_x = tx + thumb_w + 22;
                 let text_max_w = (rw - (text_x - rx) - right_reserve).max(140);
 
@@ -541,22 +684,42 @@ pub fn render_shelf(
                 draw_ui_text_bold(
                     buf,
                     font,
-                    display_title,
+                    row_title,
                     text_x,
                     ry + rh / 2 - 28,
                     24.0,
                     14,
                     Some(text_max_w),
                 );
-                let sub = match (&book.series, book.series_index) {
-                    (Some(s), Some(idx)) => format!("{}  ·  {} #{}", author, s, idx),
-                    (Some(s), None) => format!("{}  ·  {}", author, s),
-                    _ => author,
+                let sub = if is_stack {
+                    author
+                } else {
+                    match (&book.series, book.series_index) {
+                        (Some(s), Some(idx)) => format!("{}  ·  {} #{}", author, s, idx),
+                        (Some(s), None) => format!("{}  ·  {}", author, s),
+                        _ => author,
+                    }
                 };
                 draw_ui_text(buf, font, &sub, text_x, ry + rh / 2 + 6, 19.0, 105, Some(text_max_w));
 
-                if book.last_chapter > 0 || book.last_page > 0 {
-                    let badge = format!("Ch {}", book.last_chapter + 1);
+                if let Some((label, pw)) = stack_pill {
+                    let ph = 36;
+                    let px = rx + rw - pw - 6;
+                    let py = ry + (rh - ph) / 2;
+                    let pr = (ph as f32) * 0.5;
+                    fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, pr, 238);
+                    stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, pr, 1.5, 184);
+                    draw_ui_text_centered(
+                        buf,
+                        font,
+                        &label,
+                        px + pw / 2,
+                        py + (ph - 18) / 2,
+                        18.0,
+                        22,
+                        Some(pw - 16),
+                    );
+                } else if let Some(badge) = list_badge {
                     crate::draw::draw_ui_text_right(
                         buf,
                         font,
@@ -608,6 +771,15 @@ pub fn render_shelf(
                 let ch = layout.cover_h;
                 let author = normalize_author(&book.author);
                 let display_title = clean_display_title(&book.title);
+                let is_stack = book.stack_count >= 2;
+                let card_title = if is_stack {
+                    book.series
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(display_title)
+                } else {
+                    display_title
+                };
 
                 // In 2x2 mode, frame each full-width column slot as a clean paper card so outer
                 // margins match 3x2, 4x3, and List view to the pixel without distorting cover art.
@@ -618,6 +790,14 @@ pub fn render_shelf(
                 } else {
                     (slot_x + (slot_w - cw) / 2, slot_y, slot_x, slot_w)
                 };
+
+                // Series Stack: 2 layered offset book-edge cards peeking out behind the top-right
+                if is_stack {
+                    fill_rect(buf, cx + 10, cy - 8, cw, ch, 238);
+                    stroke_rect(buf, cx + 10, cy - 8, cw, ch, 1, 165);
+                    fill_rect(buf, cx + 5, cy - 4, cw, ch, 246);
+                    stroke_rect(buf, cx + 5, cy - 4, cw, ch, 1, 150);
+                }
 
                 // Soft paper elevation shadow (bottom-right offset)
                 fill_rounded_rect(buf, (cx + 5) as f32, (cy + 6) as f32, cw as f32, ch as f32, 4.0, 224);
@@ -630,7 +810,7 @@ pub fn render_shelf(
 
                 if !drew_cover {
                     fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 4.0, 245);
-                    let lines = wrap_ui_text(font, display_title, title_sz, cw - 32, 4);
+                    let lines = wrap_ui_text(font, card_title, title_sz, cw - 32, 4);
                     let mut ty = cy + ch / 2 - ((lines.len() as i32) * (title_lh + 2)) / 2 - 8;
                     for line in &lines {
                         draw_ui_text_centered_bold(buf, font, line, cx + cw / 2, ty, title_sz, 20, Some(cw - 28));
@@ -648,12 +828,53 @@ pub fn render_shelf(
                     );
                 }
 
-                // Crisp subtle hairline border around cover
+                // Physical hardcover spine hinge crease + crisp hairline border
+                draw_hardcover_spine_crease(buf, cx, cy, cw, ch);
                 stroke_rect(buf, cx, cy, cw, ch, 1, 175);
 
-                // Metadata below cover: clean bold title + muted author + sleek rounded progress track
+                // Series Stack top-right dark pill badge ("N books") with 1px white border
+                if is_stack {
+                    let badge_text = format!("{} books", book.stack_count);
+                    let badge_tw = measure_ui_text(font, &badge_text, 14.0);
+                    let badge_w = (badge_tw + 18).clamp(58, (cw - 16).max(58));
+                    let badge_h = 24;
+                    let badge_x = cx + cw - badge_w - 8;
+                    let badge_y = cy + 8;
+                    let badge_r = (badge_h as f32) * 0.5;
+                    fill_rounded_rect(
+                        buf,
+                        badge_x as f32,
+                        badge_y as f32,
+                        badge_w as f32,
+                        badge_h as f32,
+                        badge_r,
+                        22,
+                    );
+                    stroke_rounded_rect(
+                        buf,
+                        badge_x as f32,
+                        badge_y as f32,
+                        badge_w as f32,
+                        badge_h as f32,
+                        badge_r,
+                        1.0,
+                        255,
+                    );
+                    draw_ui_text_centered(
+                        buf,
+                        font,
+                        &badge_text,
+                        badge_x + badge_w / 2,
+                        badge_y + (badge_h - 14) / 2,
+                        14.0,
+                        255,
+                        Some(badge_w - 8),
+                    );
+                }
+
+                // Metadata below cover: clean bold title (or series name) + muted author + sleek rounded progress track
                 let title_y = cy + ch + (if dense { 6 } else { 8 });
-                let title_lines = wrap_ui_text(font, display_title, title_sz, meta_w, max_title_lines);
+                let title_lines = wrap_ui_text(font, card_title, title_sz, meta_w, max_title_lines);
                 let mut ty = title_y;
                 for line in &title_lines {
                     draw_ui_text_bold(buf, font, line, meta_x, ty, title_sz, 14, Some(meta_w));
@@ -670,8 +891,12 @@ pub fn render_shelf(
                 let min_rule_y = author_y + (author_sz as i32) + 10;
                 let rule_y = (slot_y + slot_h - 8).max(min_rule_y);
                 fill_rounded_rect(buf, meta_x as f32, rule_y as f32, meta_w as f32, 4.0, 2.0, 228);
-                let progress_frac = if book.last_chapter > 0 || book.last_page > 0 {
-                    (((book.last_chapter * 10 + book.last_page) as f32) / 100.0).clamp(0.08, 1.0)
+                let progress_frac = if book.finished {
+                    1.0
+                } else if book.progress_percent > 0 {
+                    (book.progress_percent.min(100) as f32) / 100.0
+                } else if book.last_chapter > 0 || book.last_page > 0 {
+                    0.06
                 } else {
                     0.0
                 };
@@ -793,6 +1018,7 @@ fn render_footer(
             fill_rounded_rect(buf, lx as f32, ly as f32, lw as f32, lh as f32, 4.0, 24);
             draw_ui_text_centered(buf, font, "Read", lx + lw / 2, ly + lh / 2 - 11, 20.0, 255, None);
         }
+        draw_hardcover_spine_crease(buf, lx, ly, lw, lh);
         stroke_rounded_rect(buf, lx as f32, ly as f32, lw as f32, lh as f32, 4.0, 2.0, 36);
     }
 }
@@ -817,6 +1043,12 @@ fn hit_test_with_rect(
         ));
     }
 
+    if !matches!(state.filter, ShelfFilter::All) && in_rect(layout.back_btn, ix, iy) {
+        return Some((
+            ShelfAction::ClearFilter,
+            clamp_rect(layout.back_btn, width, height),
+        ));
+    }
     if !state.search_query.is_empty() && in_rect(layout.search_clear_btn, ix, iy) {
         return Some((
             ShelfAction::ClearSearch,
@@ -827,6 +1059,12 @@ fn hit_test_with_rect(
         return Some((
             ShelfAction::OpenSearch,
             clamp_rect(layout.search_btn, width, height),
+        ));
+    }
+    if in_rect(layout.stats_btn, ix, iy) {
+        return Some((
+            ShelfAction::OpenStats,
+            clamp_rect(layout.stats_btn, width, height),
         ));
     }
     if in_rect(layout.refresh_btn, ix, iy) {
@@ -866,7 +1104,7 @@ fn hit_test_with_rect(
         ));
     }
 
-    let per_page = state.items_per_page().max(1);
+    let per_page = state.items_per_page_for(width, height).max(1);
     let total_pages = books_len.div_ceil(per_page).max(1);
     let page = state.page.min(total_pages - 1);
 
@@ -1017,6 +1255,76 @@ mod tests {
                 (ay + ah - 2) as u32,
             ),
             Some(ShelfAction::JumpToLetter('Z'))
+        );
+    }
+
+    #[test]
+    fn stats_back_pill_and_landscape_grid_layout() {
+        use inkwell_core::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
+
+        // Landscape dims_for mapping
+        assert_eq!(ShelfGrid::G2x2.dims_for(1448, 1072), (4, 1));
+        assert_eq!(ShelfGrid::G3x2.dims_for(1448, 1072), (4, 2));
+        assert_eq!(ShelfGrid::G4x3.dims_for(1448, 1072), (6, 2));
+        assert_eq!(ShelfGrid::G4x3.dims_for(1072, 1448), (4, 3));
+
+        // Cover aspect ratio stays locked to ~0.74 across portrait 4x3 and landscape grids
+        for &(w, h, grid) in &[
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT, ShelfGrid::G4x3),
+            (1448, 1072, ShelfGrid::G2x2),
+            (1448, 1072, ShelfGrid::G3x2),
+            (1448, 1072, ShelfGrid::G4x3),
+        ] {
+            let l = compute_layout(w, h, grid, 8);
+            let aspect = (l.cover_w as f32) / (l.cover_h as f32);
+            assert!(
+                (aspect - COVER_ASPECT).abs() < 0.02,
+                "expected ~0.74 aspect, got {aspect} for {w}x{h} {grid:?}"
+            );
+        }
+
+        // Stats button and filtered Back pill hit-testing
+        let mut state = ShelfState::default();
+        assert_eq!(state.items_per_page_for(1448, 1072), 8);
+        let l = compute_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT, state.grid, state.list_rows);
+        assert_eq!(
+            hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                10,
+                &state,
+                false,
+                (l.stats_btn.0 + l.stats_btn.2 / 2) as u32,
+                (l.stats_btn.1 + l.stats_btn.3 / 2) as u32,
+            ),
+            Some(ShelfAction::OpenStats)
+        );
+        // Back button inactive when ShelfFilter::All
+        assert_eq!(
+            hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                10,
+                &state,
+                false,
+                (l.back_btn.0 + l.back_btn.2 / 2) as u32,
+                (l.back_btn.1 + l.back_btn.3 / 2) as u32,
+            ),
+            None
+        );
+        // Back button emits ClearFilter when filtered
+        state.filter = ShelfFilter::Series("Sun Eater".into());
+        assert_eq!(
+            hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                10,
+                &state,
+                false,
+                (l.back_btn.0 + l.back_btn.2 / 2) as u32,
+                (l.back_btn.1 + l.back_btn.3 / 2) as u32,
+            ),
+            Some(ShelfAction::ClearFilter)
         );
     }
 }

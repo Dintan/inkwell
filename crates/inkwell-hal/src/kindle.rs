@@ -34,6 +34,8 @@ pub mod touch_logic {
 
     // Gesture recognition thresholds.
     pub const SWIPE_MIN_DX_PX: i64 = 60;
+    pub const BRIGHTNESS_EDGE_MAX_X_PX: u32 = 60;
+    pub const BRIGHTNESS_SWIPE_MIN_DY_PX: i64 = 90;
     pub const LONG_PRESS_MS: u64 = 500;
     pub const LONG_PRESS_MAX_MOVE_PX: i64 = 24;
 
@@ -438,14 +440,10 @@ pub mod touch_logic {
                         return None;
                     }
 
-                    let dx = (self.cur_x as i64) - (self.start_x as i64);
-                    let dy = (self.cur_y as i64) - (self.start_y as i64);
-                    let (horiz_delta, vert_delta) = if self.landscape {
-                        // In landscape mode (90° CW framebuffer rotation), landscape X = physical Y.
-                        (dy, dx)
-                    } else {
-                        (dx, dy)
-                    };
+                    let (log_start_x, log_start_y) = self.logical_point(self.start_x, self.start_y);
+                    let (log_cur_x, log_cur_y) = self.logical_point(self.cur_x, self.cur_y);
+                    let horiz_delta = (log_cur_x as i64) - (log_start_x as i64);
+                    let vert_delta = (log_cur_y as i64) - (log_start_y as i64);
                     let abs_h = horiz_delta.abs();
                     let abs_v = vert_delta.abs();
 
@@ -456,6 +454,17 @@ pub mod touch_logic {
                         } else {
                             Some(InputEvent::SwipeRight)
                         }
+                    } else if log_start_x < BRIGHTNESS_EDGE_MAX_X_PX
+                        && abs_v >= BRIGHTNESS_SWIPE_MIN_DY_PX
+                        && abs_v * 10 > abs_h * 18
+                    {
+                        // Left-edge vertical drag: swipe up (dy < 0) brightens, down (dy > 0) dims.
+                        let delta = (abs_v / BRIGHTNESS_SWIPE_MIN_DY_PX).clamp(1, 6) as i8;
+                        Some(InputEvent::BrightnessDelta(if vert_delta < 0 {
+                            delta
+                        } else {
+                            -delta
+                        }))
                     } else {
                         let elapsed = time_ms.saturating_sub(self.start_time_ms);
                         if elapsed >= LONG_PRESS_MS
@@ -482,6 +491,14 @@ pub mod touch_logic {
             }
         }
 
+        fn logical_point(&self, px: u32, py: u32) -> (u32, u32) {
+            if self.landscape {
+                map_point_to_landscape(px, py, self.calibration.screen_w, self.calibration.screen_h)
+            } else {
+                (px, py)
+            }
+        }
+
         fn update_position(&mut self, px: u32, py: u32) {
             self.cur_x = px;
             self.cur_y = py;
@@ -494,24 +511,26 @@ pub mod touch_logic {
         }
     }
 
+    #[inline]
+    fn map_point_to_landscape(px: u32, py: u32, phys_w: u32, phys_h: u32) -> (u32, u32) {
+        let max_px = phys_w.saturating_sub(1);
+        let max_py = phys_h.saturating_sub(1);
+        let lx = py.min(max_py);
+        let ly = max_px.saturating_sub(px.min(max_px));
+        (lx, ly)
+    }
+
     /// Map an [`InputEvent`] from physical portrait coordinates `(px, py)` in `phys_w × phys_h`
     /// into landscape coordinates `(lx, ly)` in `phys_h × phys_w`:
     /// `lx = py`, `ly = phys_w - 1 - px` (exact inverse of 90° CW framebuffer rotation).
     pub fn map_event_to_landscape(ev: InputEvent, phys_w: u32, phys_h: u32) -> InputEvent {
-        let map_pt = |px: u32, py: u32| -> (u32, u32) {
-            let max_px = phys_w.saturating_sub(1);
-            let max_py = phys_h.saturating_sub(1);
-            let lx = py.min(max_py);
-            let ly = max_px.saturating_sub(px.min(max_px));
-            (lx, ly)
-        };
         match ev {
             InputEvent::Tap { x, y } => {
-                let (lx, ly) = map_pt(x, y);
+                let (lx, ly) = map_point_to_landscape(x, y, phys_w, phys_h);
                 InputEvent::Tap { x: lx, y: ly }
             }
             InputEvent::LongPress { x, y } => {
-                let (lx, ly) = map_pt(x, y);
+                let (lx, ly) = map_point_to_landscape(x, y, phys_w, phys_h);
                 InputEvent::LongPress { x: lx, y: ly }
             }
             other => other,
@@ -539,6 +558,219 @@ pub mod touch_logic {
     /// Case-insensitive check for a `.epub` filename suffix (used by Linux `inotify` watcher).
     pub fn has_epub_extension(name: &[u8]) -> bool {
         name.len() > 5 && name[name.len() - 5..].eq_ignore_ascii_case(b".epub")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn portrait_1to1_cal() -> TouchCalibration {
+            TouchCalibration::new(
+                AxisRange::new(0, 1071),
+                AxisRange::new(0, 1447),
+                1072,
+                1448,
+            )
+        }
+
+        fn drag_mt(
+            sm: &mut TouchStateMachine,
+            start_px: (i32, i32),
+            end_px: (i32, i32),
+        ) -> Vec<InputEvent> {
+            let events = [
+                RawInputEvent {
+                    time_ms: 100,
+                    ev_type: EV_ABS,
+                    code: ABS_MT_TRACKING_ID,
+                    value: 1,
+                },
+                RawInputEvent {
+                    time_ms: 100,
+                    ev_type: EV_ABS,
+                    code: ABS_MT_POSITION_X,
+                    value: start_px.0,
+                },
+                RawInputEvent {
+                    time_ms: 100,
+                    ev_type: EV_ABS,
+                    code: ABS_MT_POSITION_Y,
+                    value: start_px.1,
+                },
+                RawInputEvent {
+                    time_ms: 100,
+                    ev_type: EV_SYN,
+                    code: SYN_REPORT,
+                    value: 0,
+                },
+                RawInputEvent {
+                    time_ms: 180,
+                    ev_type: EV_ABS,
+                    code: ABS_MT_POSITION_X,
+                    value: end_px.0,
+                },
+                RawInputEvent {
+                    time_ms: 180,
+                    ev_type: EV_ABS,
+                    code: ABS_MT_POSITION_Y,
+                    value: end_px.1,
+                },
+                RawInputEvent {
+                    time_ms: 180,
+                    ev_type: EV_SYN,
+                    code: SYN_REPORT,
+                    value: 0,
+                },
+                RawInputEvent {
+                    time_ms: 210,
+                    ev_type: EV_ABS,
+                    code: ABS_MT_TRACKING_ID,
+                    value: -1,
+                },
+                RawInputEvent {
+                    time_ms: 210,
+                    ev_type: EV_SYN,
+                    code: SYN_REPORT,
+                    value: 0,
+                },
+            ];
+            events
+                .iter()
+                .filter_map(|&ev| sm.process_event(ev))
+                .collect()
+        }
+
+        #[test]
+        fn left_edge_vertical_swipe_up_increases_brightness() {
+            let mut sm = TouchStateMachine::new(portrait_1to1_cal());
+
+            // Minimum threshold: dy = -90 -> +1.
+            assert_eq!(
+                drag_mt(&mut sm, (20, 800), (20, 710)),
+                vec![InputEvent::BrightnessDelta(1)]
+            );
+            // Multi-step with slight horizontal drift: dx = +20, dy = -270 (270 > 20 * 1.8) -> +3.
+            assert_eq!(
+                drag_mt(&mut sm, (30, 900), (50, 630)),
+                vec![InputEvent::BrightnessDelta(3)]
+            );
+            // Large drag clamps at +6.
+            assert_eq!(
+                drag_mt(&mut sm, (10, 1200), (15, 200)),
+                vec![InputEvent::BrightnessDelta(6)]
+            );
+        }
+
+        #[test]
+        fn left_edge_vertical_swipe_down_decreases_brightness() {
+            let mut sm = TouchStateMachine::new(portrait_1to1_cal());
+
+            // Minimum threshold: dy = +90 -> -1.
+            assert_eq!(
+                drag_mt(&mut sm, (15, 300), (15, 390)),
+                vec![InputEvent::BrightnessDelta(-1)]
+            );
+            // 180px downward drag -> -2.
+            assert_eq!(
+                drag_mt(&mut sm, (59, 400), (45, 580)),
+                vec![InputEvent::BrightnessDelta(-2)]
+            );
+            // Large drag clamps at -6.
+            assert_eq!(
+                drag_mt(&mut sm, (5, 100), (20, 1100)),
+                vec![InputEvent::BrightnessDelta(-6)]
+            );
+        }
+
+        #[test]
+        fn center_screen_vertical_drag_does_not_trigger_brightness() {
+            let mut sm = TouchStateMachine::new(portrait_1to1_cal());
+
+            // Center-screen vertical drags (up & down) must not emit BrightnessDelta.
+            assert_eq!(
+                drag_mt(&mut sm, (500, 900), (500, 500)),
+                vec![InputEvent::Tap { x: 500, y: 500 }]
+            );
+            assert_eq!(
+                drag_mt(&mut sm, (500, 300), (510, 700)),
+                vec![InputEvent::Tap { x: 510, y: 700 }]
+            );
+            // Exactly at x = 60 (outside start_x < 60 edge band).
+            assert_eq!(
+                drag_mt(&mut sm, (60, 600), (60, 300)),
+                vec![InputEvent::Tap { x: 60, y: 300 }]
+            );
+            // Normal tap near left edge (|dx| < 40 && |dy| < 40).
+            assert_eq!(
+                drag_mt(&mut sm, (20, 500), (28, 470)),
+                vec![InputEvent::Tap { x: 28, y: 470 }]
+            );
+            // Diagonal drag failing |dy| > |dx| * 1.8 (90 == 50 * 1.8).
+            assert_eq!(
+                drag_mt(&mut sm, (20, 500), (70, 410)),
+                vec![InputEvent::Tap { x: 70, y: 410 }]
+            );
+            // Horizontal swipe starting near left edge remains SwipeRight.
+            assert_eq!(
+                drag_mt(&mut sm, (20, 500), (140, 510)),
+                vec![InputEvent::SwipeRight]
+            );
+        }
+
+        #[test]
+        fn landscape_left_edge_brightness_and_pinch_safety() {
+            let mut sm = TouchStateMachine::new(portrait_1to1_cal());
+            sm.set_landscape(true);
+
+            // Landscape screen is 1448x1072, where lx = py and ly = 1071 - px.
+            // Left-edge swipe UP: lx=25 (py=25), ly: 800 -> 530 (px: 271 -> 541), dy = -270 => +3.
+            assert_eq!(
+                drag_mt(&mut sm, (271, 25), (541, 25)),
+                vec![InputEvent::BrightnessDelta(3)]
+            );
+            // Left-edge swipe DOWN: lx=30 (py=30), ly: 200 -> 380 (px: 871 -> 691), dy = +180 => -2.
+            assert_eq!(
+                drag_mt(&mut sm, (871, 30), (691, 30)),
+                vec![InputEvent::BrightnessDelta(-2)]
+            );
+            // Landscape center-screen vertical drag (lx=500) must not emit BrightnessDelta.
+            assert_eq!(
+                drag_mt(&mut sm, (300, 500), (600, 500)),
+                vec![InputEvent::Tap { x: 600, y: 500 }]
+            );
+
+            // 2-finger pinch starting with slot 0 near left edge must emit FontSizeDelta, not BrightnessDelta.
+            let pinch_events = [
+                RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_SLOT, value: 0 },
+                RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_TRACKING_ID, value: 1 },
+                RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_POSITION_X, value: 400 },
+                RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_POSITION_Y, value: 20 },
+                RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_SLOT, value: 1 },
+                RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_TRACKING_ID, value: 2 },
+                RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_POSITION_X, value: 400 },
+                RawInputEvent { time_ms: 100, ev_type: EV_ABS, code: ABS_MT_POSITION_Y, value: 220 },
+                RawInputEvent { time_ms: 100, ev_type: EV_SYN, code: SYN_REPORT, value: 0 },
+                RawInputEvent { time_ms: 160, ev_type: EV_ABS, code: ABS_MT_SLOT, value: 0 },
+                RawInputEvent { time_ms: 160, ev_type: EV_ABS, code: ABS_MT_POSITION_X, value: 200 },
+                RawInputEvent { time_ms: 160, ev_type: EV_ABS, code: ABS_MT_POSITION_Y, value: 20 },
+                RawInputEvent { time_ms: 160, ev_type: EV_ABS, code: ABS_MT_SLOT, value: 1 },
+                RawInputEvent { time_ms: 160, ev_type: EV_ABS, code: ABS_MT_POSITION_X, value: 400 },
+                RawInputEvent { time_ms: 160, ev_type: EV_ABS, code: ABS_MT_POSITION_Y, value: 420 },
+                RawInputEvent { time_ms: 160, ev_type: EV_SYN, code: SYN_REPORT, value: 0 },
+                RawInputEvent { time_ms: 200, ev_type: EV_ABS, code: ABS_MT_SLOT, value: 0 },
+                RawInputEvent { time_ms: 200, ev_type: EV_ABS, code: ABS_MT_TRACKING_ID, value: -1 },
+                RawInputEvent { time_ms: 200, ev_type: EV_SYN, code: SYN_REPORT, value: 0 },
+                RawInputEvent { time_ms: 210, ev_type: EV_ABS, code: ABS_MT_SLOT, value: 1 },
+                RawInputEvent { time_ms: 210, ev_type: EV_ABS, code: ABS_MT_TRACKING_ID, value: -1 },
+                RawInputEvent { time_ms: 210, ev_type: EV_SYN, code: SYN_REPORT, value: 0 },
+            ];
+            let out: Vec<InputEvent> = pinch_events
+                .iter()
+                .filter_map(|&ev| sm.process_event(ev))
+                .collect();
+            assert_eq!(out.len(), 1);
+            assert!(matches!(out[0], InputEvent::FontSizeDelta(d) if d > 0));
+        }
     }
 }
 

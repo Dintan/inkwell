@@ -435,6 +435,24 @@ pub fn draw_toc_icon(buf: &mut GrayBuffer, cx: f32, cy: f32, half_w: f32, gray: 
     }
 }
 
+/// Draw 3 crisp ascending vertical bar-chart pillars centered at `(cx, cy)` for Reading Statistics.
+pub fn draw_stats_icon(buf: &mut GrayBuffer, cx: f32, cy: f32, r: f32, gray: u8) {
+    let r = r.max(6.0);
+    let full_h = r * 1.5;
+    let bar_w = (r * 0.36).clamp(3.5, 8.0);
+    let gap = (r * 0.24).clamp(2.5, 6.0);
+    let total_w = bar_w * 3.0 + gap * 2.0;
+    let x0 = cx - total_w * 0.5;
+    let y_bot = cy + full_h * 0.5;
+    let radius = (bar_w * 0.28).clamp(1.0, 2.5);
+    let heights = [full_h * 0.45, full_h * 0.75, full_h];
+    for (i, &bh) in heights.iter().enumerate() {
+        let bx = x0 + (i as f32) * (bar_w + gap);
+        let by = y_bot - bh;
+        fill_rounded_rect(buf, bx, by, bar_w, bh, radius, gray);
+    }
+}
+
 /// Draw a clean crescent moon icon centered at `(cx, cy)` for Dark Mode toggle.
 pub fn draw_moon_icon(buf: &mut GrayBuffer, cx: f32, cy: f32, radius: f32, bg_gray: u8, fg_gray: u8) {
     fill_circle(buf, cx, cy, radius, fg_gray);
@@ -487,6 +505,74 @@ pub fn draw_top_bookmark_ribbon(buf: &mut GrayBuffer, x: i32, w: i32, h: i32, gr
     pb.close();
     if let Some(path) = pb.finish() {
         composite_path(buf, &path, gray, None);
+    }
+}
+
+/// Draw a realistic folded paper dog-ear in the top-right corner of the page
+/// (`x = page_w - size .. page_w`, `y = 0 .. size`).
+pub fn draw_folded_dog_ear(buf: &mut GrayBuffer, page_w: i32, size: i32) {
+    if size <= 4 || page_w <= 0 {
+        return;
+    }
+    let x0 = (page_w - size) as f32;
+    let x1 = page_w as f32;
+    let y0 = 0.0_f32;
+    let y1 = size as f32;
+
+    // 1. Outer upper-right triangle filled with subtle recessed gray (underlying page peeking through)
+    let mut pb_back = PathBuilder::new();
+    pb_back.move_to(x0, y0);
+    pb_back.line_to(x1, y0);
+    pb_back.line_to(x1, y1);
+    pb_back.close();
+    if let Some(path) = pb_back.finish() {
+        composite_path(buf, &path, 232, None);
+    }
+
+    // 2. Soft diagonal shadow triangle slightly below-left of the fold crease
+    let mut pb_shadow = PathBuilder::new();
+    pb_shadow.move_to(x0, y0);
+    pb_shadow.line_to(x0 - 5.0, y1 + 5.0);
+    pb_shadow.line_to(x1, y1);
+    pb_shadow.close();
+    if let Some(path) = pb_shadow.finish() {
+        composite_path(buf, &path, 212, None);
+    }
+
+    // 3. Folded-over inner corner triangle filled with crisp paper white + delicate crease border
+    let mut pb_flap = PathBuilder::new();
+    pb_flap.move_to(x0, y0);
+    pb_flap.line_to(x0, y1);
+    pb_flap.line_to(x1, y1);
+    pb_flap.close();
+    if let Some(path) = pb_flap.finish() {
+        composite_path(buf, &path, 255, None);
+        composite_path(buf, &path, 132, Some(1.4));
+    }
+}
+
+/// Draw a subtle vertical hardcover book-spine hinge along the left side of a cover.
+pub fn draw_hardcover_spine_crease(buf: &mut GrayBuffer, x: i32, y: i32, w: i32, h: i32) {
+    if w <= 12 || h <= 4 {
+        return;
+    }
+    let cx = x + (w / 18).clamp(5, 11);
+    let y0 = y.max(0).min(buf.height as i32) as u32;
+    let y1 = (y + h).max(0).min(buf.height as i32) as u32;
+    let bw = buf.width as i32;
+    if y0 >= y1 {
+        return;
+    }
+    for py in y0..y1 {
+        if cx >= 0 && cx < bw {
+            buf.blend_pixel(cx as u32, py, 20, 62);
+        }
+        if cx + 1 >= 0 && cx + 1 < bw {
+            buf.blend_pixel((cx + 1) as u32, py, 20, 62);
+        }
+        if cx + 2 >= 0 && cx + 2 < bw {
+            buf.blend_pixel((cx + 2) as u32, py, 255, 95);
+        }
     }
 }
 
@@ -819,6 +905,51 @@ pub fn draw_slider(
     fill_circle(buf, thumb_x, cy, 15.0, 255);
     stroke_circle(buf, thumb_x, cy, 15.0, 3.0, 20);
     fill_circle(buf, thumb_x, cy, 5.0, 20);
+}
+
+/// Draw a minimalist e-ink slider with vertical chapter-boundary tick marks along the track.
+pub fn draw_chapter_ticked_slider(
+    buf: &mut GrayBuffer,
+    x: i32,
+    cy: i32,
+    w: i32,
+    value: u8,
+    max_value: u8,
+    tick_fracs: &[f32],
+) {
+    let max_v = max_value.max(1);
+    let frac = (value.min(max_v) as f32) / (max_v as f32);
+    let track_h = 6.0_f32;
+    let cy_f = cy as f32;
+
+    // Background track
+    fill_rounded_rect(
+        buf,
+        x as f32,
+        cy_f - track_h * 0.5,
+        w as f32,
+        track_h,
+        3.0,
+        205,
+    );
+
+    // Chapter boundary tick marks (1.5px x 12px, gray 145)
+    for &t in tick_fracs {
+        if t.is_finite() && (0.0..=1.0).contains(&t) {
+            let tx = x as f32 + (w as f32) * t;
+            draw_line(buf, tx, cy_f - 6.0, tx, cy_f + 6.0, 1.5, 145);
+        }
+    }
+
+    // Active filled track
+    let fill_w = (w as f32 * frac).max(track_h);
+    fill_rounded_rect(buf, x as f32, cy_f - track_h * 0.5, fill_w, track_h, 3.0, 24);
+
+    // Crisp circular thumb on top
+    let thumb_x = x as f32 + (w as f32) * frac;
+    fill_circle(buf, thumb_x, cy_f, 15.0, 255);
+    stroke_circle(buf, thumb_x, cy_f, 15.0, 3.0, 20);
+    fill_circle(buf, thumb_x, cy_f, 5.0, 20);
 }
 
 /// Draw a modern pill toggle switch.

@@ -1,4 +1,5 @@
 /target
+/tools/
 deploy/kindle/extensions/inkwell/bin/inkwell
 **/*.rs.bk
 *.pdb

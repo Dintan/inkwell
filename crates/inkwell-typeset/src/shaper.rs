@@ -35,11 +35,23 @@ pub struct ShapedFragment {
 }
 
 /// Cached per-font OpenType variation axes and feature capabilities.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 struct FontMeta {
     opsz: Option<(f32, f32, f32)>, // (min, default, max)
     grad: Option<(f32, f32, f32)>, // (min, default, max)
     has_smcp: bool,
+    cap_ratio: f32,
+}
+
+impl Default for FontMeta {
+    fn default() -> Self {
+        Self {
+            opsz: None,
+            grad: None,
+            has_smcp: false,
+            cap_ratio: 0.70,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,10 +107,33 @@ fn inspect_font_meta(font_bytes: &[u8]) -> FontMeta {
                 meta.grad = Some((var.min_value(), var.default_value(), var.max_value()));
             }
         }
+        let m = font.metrics(&[]);
+        if m.units_per_em > 0 {
+            let ratio = m.cap_height / (m.units_per_em as f32);
+            if ratio > 0.40 && ratio < 0.95 {
+                meta.cap_ratio = ratio;
+            }
+        }
     }
 
-    // Probe whether this font has genuine OpenType `smcp` (Small Caps) substitution.
+    // Probe whether this font has genuine OpenType `smcp` (Small Caps) substitution,
+    // and refine cap-height ratio from OS/2 or `'H'` outline bounds when available.
     if let Some(face) = Face::from_slice(font_bytes, 0) {
+        let upem = face.units_per_em().max(1) as f32;
+        if let Some(ch) = face.capital_height() {
+            let ratio = (ch as f32) / upem;
+            if ratio > 0.40 && ratio < 0.95 {
+                meta.cap_ratio = ratio;
+            }
+        } else if let Some(gid) = face.glyph_index('H') {
+            if let Some(bbox) = face.glyph_bounding_box(gid) {
+                let ratio = (bbox.y_max as f32) / upem;
+                if ratio > 0.40 && ratio < 0.95 {
+                    meta.cap_ratio = ratio;
+                }
+            }
+        }
+
         let mut buf_plain = UnicodeBuffer::new();
         buf_plain.push_str("a");
         buf_plain.guess_segment_properties();
@@ -131,6 +166,11 @@ fn inspect_font_meta(font_bytes: &[u8]) -> FontMeta {
 /// Returns `true` if `font_bytes` provides native OpenType `smcp` small-caps glyphs.
 pub fn font_has_small_caps(font_bytes: &[u8]) -> bool {
     inspect_font_meta(font_bytes).has_smcp
+}
+
+/// Returns the font's normalized cap-height ratio (`cap_height / units_per_em`, defaulting to `0.70`).
+pub fn font_cap_height_ratio(font_bytes: &[u8]) -> f32 {
+    inspect_font_meta(font_bytes).cap_ratio
 }
 
 /// Shape `text` using `rustybuzz` OpenType shaping (`kern`, `liga`, `clig`).

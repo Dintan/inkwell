@@ -389,6 +389,12 @@ pub struct ReaderSettings {
     /// Kindle WiFi radio state (`true` by default).
     #[serde(default = "default_wifi_enabled")]
     pub wifi_enabled: bool,
+    /// Printed-book paper chrome (alternating running header + quiet centered folio footer).
+    #[serde(default = "default_true")]
+    pub book_paper_mode: bool,
+    /// Group multi-book series into interactive layered book stacks on the library shelf.
+    #[serde(default = "default_true")]
+    pub shelf_stack_series: bool,
 }
 
 fn default_shelf_grid() -> u8 {
@@ -400,6 +406,10 @@ fn default_shelf_list_rows() -> u8 {
 }
 
 fn default_wifi_enabled() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -426,8 +436,19 @@ impl Default for ReaderSettings {
             landscape: false,
             footer_mode: 0,
             wifi_enabled: true,
+            book_paper_mode: true,
+            shelf_stack_series: true,
         }
     }
+}
+
+/// Daily reading ledger entry persisted in `state.json` (keyed by `"YYYY-MM-DD"`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyReadingStat {
+    #[serde(default)]
+    pub seconds: u64,
+    #[serde(default)]
+    pub pages: u32,
 }
 
 /// Library book summary for the 0.74 cover shelf UI.
@@ -443,6 +464,21 @@ pub struct BookEntry {
     pub cover_bytes: Option<Vec<u8>>,
     pub last_chapter: usize,
     pub last_page: usize,
+    /// `0` or `1` = regular single book; `>= 2` = collapsed Series Stack card representing `stack_count` books in `series`.
+    #[serde(default)]
+    pub stack_count: usize,
+    /// Real whole-book reading progress percentage (`0..=100`).
+    #[serde(default)]
+    pub progress_percent: u8,
+    /// `true` once the reader has reached the end of the book.
+    #[serde(default)]
+    pub finished: bool,
+    /// Total tracked reading time for this book in seconds.
+    #[serde(default)]
+    pub total_seconds_read: u64,
+    /// Unix timestamp when this book was last opened (for sorting / Series Stack cover selection).
+    #[serde(default)]
+    pub last_opened_unix: u64,
 }
 
 /// Hardware abstraction for Kindle frontlight, battery, and sleep state.
@@ -557,7 +593,10 @@ mod tests {
         assert!(!s.landscape);
         assert_eq!(s.footer_mode, 0);
         assert!(s.wifi_enabled);
+        assert!(s.book_paper_mode);
+        assert!(s.shelf_stack_series);
         assert!(default_wifi_enabled());
+        assert!(default_true());
 
         struct MinimalHw;
         impl HardwareBackend for MinimalHw {

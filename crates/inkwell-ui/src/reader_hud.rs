@@ -1,11 +1,12 @@
 //! Brutalist × Bauhaus Reader Chrome: subtle reading footer, exposed-grid HUD bars, and Sleep Cover.
 
 use crate::draw::{
-    clamp_rect, draw_battery_icon, draw_bookmark_icon, draw_chevron_icon, draw_cover_image,
-    draw_hline, draw_moon_icon, draw_search_icon, draw_slider, draw_toc_icon,
-    draw_top_bookmark_ribbon, draw_ui_text, draw_ui_text_bold, draw_ui_text_centered,
-    draw_ui_text_centered_bold, draw_ui_text_right, fill_rect, fill_rounded_rect, fill_top_rounded_rect, stroke_rect,
-    stroke_rounded_rect, stroke_top_rounded_rect, wrap_ui_text, UiFont,
+    clamp_rect, draw_battery_icon, draw_bookmark_icon, draw_chapter_ticked_slider,
+    draw_chevron_icon, draw_cover_image, draw_folded_dog_ear, draw_hardcover_spine_crease,
+    draw_hline, draw_moon_icon, draw_search_icon, draw_toc_icon, draw_ui_text, draw_ui_text_bold,
+    draw_ui_text_centered, draw_ui_text_centered_bold, draw_ui_text_right, draw_vline, fill_rect,
+    fill_rounded_rect, fill_top_rounded_rect, stroke_rect, stroke_rounded_rect,
+    stroke_top_rounded_rect, wrap_ui_text, UiFont,
 };
 use inkwell_core::{GrayBuffer, Rect};
 
@@ -35,6 +36,10 @@ pub struct ReaderHudState {
     pub wifi_enabled: bool,
     pub clock_text: String,
     pub show_author_in_header: bool,
+    pub book_paper_mode: bool,
+    pub chapter_tick_fracs: Vec<f32>,
+    pub jump_back_label: Option<String>,
+    pub scrubber_preview: Option<String>,
 }
 
 impl Default for ReaderHudState {
@@ -59,6 +64,10 @@ impl Default for ReaderHudState {
             wifi_enabled: false,
             clock_text: String::new(),
             show_author_in_header: false,
+            book_paper_mode: true,
+            chapter_tick_fracs: Vec::new(),
+            jump_back_label: None,
+            scrubber_preview: None,
         }
     }
 }
@@ -76,6 +85,7 @@ pub enum HudAction {
     PrevChapter,
     NextChapter,
     ScrubPage(usize),
+    JumpBack,
     CycleFooter,
     DismissHud,
 }
@@ -147,20 +157,85 @@ fn in_rect(rect: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
     x >= rect.0 && x < rect.0 + rect.2 && y >= rect.1 && y < rect.1 + rect.3
 }
 
-/// Render the always-on minimalist reading footer (chapter title on left, page/percent on right,
-/// optional top-right dog-ear bookmark ribbon, and crisp 2px progress rule at the very bottom).
+#[inline]
+fn non_empty_trimmed(opt: &Option<String>) -> Option<&str> {
+    opt.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn jump_back_pill_rect(
+    width: u32,
+    height: u32,
+    state: &ReaderHudState,
+) -> Option<(i32, i32, i32, i32)> {
+    if !state.hud_visible {
+        return None;
+    }
+    let label = non_empty_trimmed(&state.jump_back_label)?;
+    let w = width as i32;
+    let layout = compute_layout(width, height);
+    let measure_text = format!("< Back to {label}");
+    let text_w = crate::draw::measure_ui_text(None, &measure_text, 20.0);
+    let max_w = (w - 2 * PAD_X).clamp(180, 420);
+    let pill_w = (text_w + 44).clamp(180, max_w);
+    let pill_h = 48;
+    let pill_y = (layout.bottom_top - 64).max(TOP_BAR_H + 12);
+    let has_preview = non_empty_trimmed(&state.scrubber_preview).is_some();
+    let pill_x = if has_preview { PAD_X } else { (w - pill_w) / 2 };
+    Some((pill_x, pill_y, pill_w, pill_h))
+}
+
+fn scrubber_preview_pill_rect(
+    width: u32,
+    height: u32,
+    state: &ReaderHudState,
+    jb_rect: Option<(i32, i32, i32, i32)>,
+    font: Option<&UiFont>,
+) -> Option<(i32, i32, i32, i32)> {
+    if !state.hud_visible {
+        return None;
+    }
+    let preview = non_empty_trimmed(&state.scrubber_preview)?;
+    let w = width as i32;
+    let layout = compute_layout(width, height);
+    let text_w = crate::draw::measure_ui_text(font, preview, 20.0);
+    let ph = 44;
+    let py = (layout.bottom_top - 58).max(TOP_BAR_H + 12);
+
+    if let Some((jb_x, _, jb_w, _)) = jb_rect {
+        let min_x = jb_x + jb_w + 16;
+        let right_limit = w - PAD_X;
+        let avail_w = right_limit - min_x;
+        if avail_w < 80 {
+            return None;
+        }
+        let max_w = avail_w.min(560);
+        let min_w = 140.min(max_w);
+        let pw = (text_w + 40).clamp(min_w, max_w);
+        let px = ((w - pw) / 2).max(min_x).min(right_limit - pw);
+        Some((px, py, pw, ph))
+    } else {
+        let max_w = (w - 2 * PAD_X).clamp(140, 560);
+        let pw = (text_w + 40).clamp(140.min(max_w), max_w);
+        let px = (w - pw) / 2;
+        Some((px, py, pw, ph))
+    }
+}
+
+/// Render the always-on minimalist reading chrome:
+/// - In `book_paper_mode`: alternating running header, quiet centered printed folio footer, and folded paper dog-ear when bookmarked.
+/// - In classic mode: chapter title on left, CH/PG/% on right, and crisp 2px progress rule at the very bottom.
 pub fn render_status_bar(buf: &mut GrayBuffer, state: &ReaderHudState, font: Option<&UiFont>) {
     let w = buf.width as i32;
     let h = buf.height as i32;
 
-    // Sleek minimalist top-right dog-ear bookmark ribbon (28x44px with V-notch)
+    // Realistic folded paper dog-ear bookmark in top-right corner
     if state.is_bookmarked {
-        draw_top_bookmark_ribbon(buf, w - 64, 28, 44, 24);
+        draw_folded_dog_ear(buf, w, 48);
     }
 
-    // Whisper-subtle top-right clock + battery icon + % (shifts left when bookmark ribbon is active)
+    // Whisper-subtle top-right clock + battery icon + % (shifts left cleanly when dog-ear is active)
     let bat_pct = state.battery_percent.min(100);
-    let bat_right = if state.is_bookmarked { w - 78 } else { w - 44 };
+    let bat_right = if state.is_bookmarked { w - 64 } else { w - 44 };
     let bat_w = 28;
     let bat_h = 14;
     let bat_x = bat_right - bat_w;
@@ -183,6 +258,73 @@ pub fn render_status_bar(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
     );
 
     let hide_footer_text = matches!(state.footer_override.as_deref(), Some(""));
+
+    if state.book_paper_mode {
+        // Classic printed-book rule: chapter opening pages (`page_in_chapter == 0`) omit the running head.
+        if state.page_in_chapter > 0 {
+            // Alternating running header at y = 20:
+            // even page_in_book -> book_title; odd -> chapter_title (fallback book_title if empty)
+            let running_text = if state.page_in_book % 2 == 0 {
+                state.book_title.trim()
+            } else if !state.chapter_title.trim().is_empty() {
+                state.chapter_title.trim()
+            } else {
+                state.book_title.trim()
+            };
+            if !running_text.is_empty() {
+                let status_text_w = crate::draw::measure_ui_text(font, &top_status_label, 16.0);
+                let status_left = bat_x - 8 - status_text_w;
+                let half_avail = (status_left - 24 - w / 2).max(40);
+                let header_max_w = (half_avail * 2).min(w - 160).max(80);
+                draw_ui_text_centered(
+                    buf,
+                    font,
+                    running_text,
+                    w / 2,
+                    20,
+                    16.0,
+                    116,
+                    Some(header_max_w),
+                );
+            }
+        }
+
+        // Quiet centered printed folio footer (omit bottom 2px tech progress bar)
+        if !hide_footer_text {
+            let folio_y = h - 42;
+            match state.footer_override.as_deref() {
+                Some(custom) => {
+                    draw_ui_text_centered(
+                        buf,
+                        font,
+                        custom,
+                        w / 2,
+                        folio_y,
+                        18.0,
+                        96,
+                        Some(w - 112),
+                    );
+                }
+                None => {
+                    let book_pages = state.pages_in_book.max(state.pages_in_chapter).max(1);
+                    let book_page = state.page_in_book.clamp(1, book_pages);
+                    let folio = format!("— {} —", book_page);
+                    draw_ui_text_centered(
+                        buf,
+                        font,
+                        &folio,
+                        w / 2,
+                        folio_y,
+                        18.0,
+                        96,
+                        Some(w - 112),
+                    );
+                }
+            }
+        }
+        return;
+    }
+
     if !hide_footer_text {
         let text_y = h - 44;
         let margin = 56;
@@ -389,14 +531,58 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
 
     let max_idx = (pages - 1).min(255) as u8;
     let cur_idx = state.page_in_chapter.min(pages - 1).min(255) as u8;
-    draw_slider(
+    draw_chapter_ticked_slider(
         buf,
         layout.scrubber_x,
         layout.scrubber_y,
         layout.scrubber_w,
         cur_idx,
         max_idx.max(1),
+        &state.chapter_tick_fracs,
     );
+
+    // --- Floating "Thumb-Hold" Jump-Back Pill & Scrubber Preview Pill ---
+    let jb_rect = jump_back_pill_rect(buf.width, buf.height, state);
+    if let Some((jx, jy, jw, jh)) = jb_rect {
+        if let Some(label) = non_empty_trimmed(&state.jump_back_label) {
+            let r = (jh as f32) * 0.5;
+            fill_rounded_rect(buf, (jx + 2) as f32, (jy + 3) as f32, jw as f32, jh as f32, r, 218);
+            fill_rounded_rect(buf, jx as f32, jy as f32, jw as f32, jh as f32, r, 255);
+            stroke_rounded_rect(buf, jx as f32, jy as f32, jw as f32, jh as f32, r, 1.5, 48);
+            draw_chevron_icon(buf, (jx + 22) as f32, (jy + jh / 2) as f32, 7.5, false, 20);
+            let text = format!("Back to {label}");
+            draw_ui_text_centered(
+                buf,
+                font,
+                &text,
+                jx + jw / 2 + 8,
+                jy + (jh - 20) / 2,
+                20.0,
+                20,
+                Some(jw - 48),
+            );
+        }
+    }
+
+    if let Some((sx, sy, sw, sh)) =
+        scrubber_preview_pill_rect(buf.width, buf.height, state, jb_rect, font)
+    {
+        if let Some(preview) = non_empty_trimmed(&state.scrubber_preview) {
+            let r = (sh as f32) * 0.5;
+            fill_rounded_rect(buf, (sx + 2) as f32, (sy + 3) as f32, sw as f32, sh as f32, r, 210);
+            fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, r, 22);
+            draw_ui_text_centered(
+                buf,
+                font,
+                preview,
+                sx + sw / 2,
+                sy + (sh - 20) / 2,
+                20.0,
+                255,
+                Some(sw - 28),
+            );
+        }
+    }
 }
 
 fn draw_hud_pill(
@@ -432,8 +618,12 @@ fn hit_test_with_rect(
     let iy = y as i32;
 
     if !state.hud_visible {
-        // Tapping bottom-right footer region cycles footer display mode
-        let footer_rect = (w / 2, h - 68, w - w / 2, 68);
+        // Tapping footer region cycles footer display mode (includes centered folio in book_paper_mode)
+        let footer_rect = if state.book_paper_mode {
+            (w / 4, h - 68, w - w / 4, 68)
+        } else {
+            (w / 2, h - 68, w - w / 2, 68)
+        };
         if in_rect(footer_rect, ix, iy) {
             return Some((HudAction::CycleFooter, clamp_rect(footer_rect, width, height)));
         }
@@ -514,6 +704,13 @@ fn hit_test_with_rect(
             HudAction::ScrubPage(target),
             clamp_rect(track_rect, width, height),
         ));
+    }
+
+    // Floating "Thumb-Hold" Jump-Back Pill above the bottom scrubber (hit-tested before DismissHud)
+    if let Some(jb_rect) = jump_back_pill_rect(width, height, state) {
+        if in_rect(jb_rect, ix, iy) {
+            return Some((HudAction::JumpBack, clamp_rect(jb_rect, width, height)));
+        }
     }
 
     // Tapping inside the reading area between top and bottom bars dismisses HUD (no widget flash)
@@ -660,6 +857,442 @@ pub fn render_sleep_cover(
     );
 }
 
+/// Render an open-book 2-page editorial sleep spread for Landscape orientation (`1448x1072`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_landscape_sleep_spread(
+    buf: &mut GrayBuffer,
+    cover_bytes: Option<&[u8]>,
+    title: &str,
+    author: &str,
+    series: Option<&str>,
+    chapter: &str,
+    progress_percent: u8,
+    total_seconds_read: u64,
+    font: Option<&UiFont>,
+) {
+    let w = buf.width as i32;
+    let h = buf.height as i32;
+    let mid_x = w / 2;
+
+    // Warm paper-white canvas
+    buf.fill(252);
+
+    // Double outer hairline frame (30px & 42px inset)
+    stroke_rect(buf, 30, 30, w - 60, h - 60, 2, 36);
+    stroke_rect(buf, 42, 42, w - 84, h - 84, 1, 152);
+
+    // Subtle vertical center book-gutter shadow at x = w / 2
+    let gutter_y = 44;
+    let gutter_h = (h - 88).max(1);
+    let gutter_shades = [242u8, 228, 214, 228, 242];
+    for (idx, &shade) in gutter_shades.iter().enumerate() {
+        draw_vline(buf, mid_x - 2 + idx as i32, gutter_y, gutter_h, 1, shade);
+    }
+
+    let display_title = if title.trim().is_empty() {
+        "Untitled"
+    } else {
+        title.trim()
+    };
+    let author_trimmed = author.trim();
+
+    // --- Left Page (44 .. w/2 - 20): centered 0.74 portrait book cover ---
+    let left_x0 = 44;
+    let left_x1 = mid_x - 20;
+    let left_w = (left_x1 - left_x0).max(160);
+    let base_ch = (h - 220).clamp(400, 820);
+    let base_cw = ((base_ch as f32) * 0.74).round() as i32;
+    let max_cw = (left_w - 48).max(120);
+    let (cw, ch) = if base_cw > max_cw {
+        (max_cw, ((max_cw as f32) / 0.74).round() as i32)
+    } else {
+        (base_cw, base_ch)
+    };
+    let cx = left_x0 + (left_w - cw) / 2;
+    let cy = (h - ch) / 2;
+
+    // Soft elevation shadow behind the book cover
+    fill_rounded_rect(
+        buf,
+        (cx + 8) as f32,
+        (cy + 10) as f32,
+        cw as f32,
+        ch as f32,
+        4.0,
+        222,
+    );
+
+    let drew_cover = cover_bytes
+        .map(|b| draw_cover_image(buf, b, cx, cy, cw, ch))
+        .unwrap_or(false);
+
+    if !drew_cover {
+        // Clean framed typographic cover card fallback
+        fill_rect(buf, cx, cy, cw, ch, 244);
+        stroke_rect(buf, cx + 16, cy + 16, cw - 32, ch - 32, 1, 168);
+        let card_title_sz: f32 = if display_title.chars().count() > 32 {
+            28.0
+        } else {
+            34.0
+        };
+        let card_step = (card_title_sz * 1.26).round() as i32;
+        let card_lines = wrap_ui_text(font, display_title, card_title_sz, cw - 68, 5);
+        let total_h = (card_lines.len() as i32) * card_step;
+        let mut cty = cy + (ch * 44) / 100 - total_h / 2;
+        for line in &card_lines {
+            draw_ui_text_centered_bold(
+                buf,
+                font,
+                line,
+                cx + cw / 2,
+                cty,
+                card_title_sz,
+                20,
+                Some(cw - 60),
+            );
+            cty += card_step;
+        }
+        draw_hline(buf, cx + cw / 2 - 42, cty + 18, 84, 1, 148);
+        if !author_trimmed.is_empty() {
+            draw_ui_text_centered(
+                buf,
+                font,
+                author_trimmed,
+                cx + cw / 2,
+                cty + 38,
+                20.0,
+                88,
+                Some(cw - 60),
+            );
+        }
+    }
+
+    draw_hardcover_spine_crease(buf, cx, cy, cw, ch);
+    stroke_rect(buf, cx, cy, cw, ch, 1, 148);
+
+    // --- Right Page (w/2 + 20 .. w - 44): fine-press centered typography ---
+    let right_x0 = mid_x + 20;
+    let right_x1 = w - 44;
+    let right_w = (right_x1 - right_x0).max(200);
+    let right_cx = right_x0 + right_w / 2;
+    let text_max_w = (right_w - 84).max(160);
+
+    // Small "INKWELL" mark + hairline
+    draw_ui_text_centered(buf, font, "INKWELL", right_cx, 108, 15.0, 112, None);
+    draw_hline(buf, right_cx - 32, 136, 64, 1, 172);
+
+    // Compute vertical center block heights so it sits optically centered on the right page
+    let series_trimmed = series.map(str::trim).filter(|s| !s.is_empty());
+    let chapter_trimmed = chapter.trim();
+
+    let title_sz: f32 = if display_title.chars().count() > 38 {
+        34.0
+    } else {
+        42.0
+    };
+    let title_step = (title_sz * 1.24).round() as i32;
+    let title_lines = wrap_ui_text(font, display_title, title_sz, text_max_w, 4);
+    let title_h = (title_lines.len() as i32) * title_step;
+
+    let total_mins = total_seconds_read / 60;
+    let pct = progress_percent.min(100);
+    let progress_line = if pct > 0 && total_mins >= 60 {
+        Some(format!(
+            "{}%  ·  {}h {}m read",
+            pct,
+            total_mins / 60,
+            total_mins % 60
+        ))
+    } else if pct > 0 && total_mins > 0 {
+        Some(format!("{}%  ·  {}m read", pct, total_mins))
+    } else if pct > 0 {
+        Some(format!("{}% read", pct))
+    } else if total_mins >= 60 {
+        Some(format!("{}h {}m read", total_mins / 60, total_mins % 60))
+    } else if total_mins > 0 {
+        Some(format!("{}m read", total_mins))
+    } else {
+        None
+    };
+
+    let mut block_h = title_h;
+    if series_trimmed.is_some() {
+        block_h += 36;
+    }
+    if !author_trimmed.is_empty() {
+        block_h += 44;
+    }
+    block_h += 48; // ornament rule breathing room
+    if !chapter_trimmed.is_empty() {
+        block_h += 36;
+    }
+    if progress_line.is_some() {
+        block_h += 30;
+    }
+
+    let mut cursor_y = ((h - 60) / 2 - block_h / 2).max(176);
+
+    if let Some(s) = series_trimmed {
+        draw_ui_text_centered(buf, font, s, right_cx, cursor_y, 19.0, 108, Some(text_max_w));
+        cursor_y += 36;
+    }
+
+    for line in &title_lines {
+        draw_ui_text_centered_bold(
+            buf,
+            font,
+            line,
+            right_cx,
+            cursor_y,
+            title_sz,
+            16,
+            Some(text_max_w),
+        );
+        cursor_y += title_step;
+    }
+
+    if !author_trimmed.is_empty() {
+        cursor_y += 12;
+        draw_ui_text_centered(
+            buf,
+            font,
+            author_trimmed,
+            right_cx,
+            cursor_y,
+            23.0,
+            84,
+            Some(text_max_w),
+        );
+        cursor_y += 36;
+    } else {
+        cursor_y += 14;
+    }
+
+    // Fine-press ornament rule (— ◆ —) rendered as crisp vector hairlines + diamond
+    let orn_y = cursor_y + 18;
+    draw_hline(buf, right_cx - 64, orn_y, 48, 1, 152);
+    draw_hline(buf, right_cx + 16, orn_y, 48, 1, 152);
+    // Crisp 7x7 monochrome diamond at (right_cx, orn_y)
+    fill_rect(buf, right_cx, orn_y - 3, 1, 7, 96);
+    fill_rect(buf, right_cx - 1, orn_y - 2, 3, 5, 96);
+    fill_rect(buf, right_cx - 2, orn_y - 1, 5, 3, 96);
+    fill_rect(buf, right_cx - 3, orn_y, 7, 1, 96);
+    cursor_y = orn_y + 30;
+
+    if !chapter_trimmed.is_empty() {
+        draw_ui_text_centered(
+            buf,
+            font,
+            chapter_trimmed,
+            right_cx,
+            cursor_y,
+            20.0,
+            64,
+            Some(text_max_w),
+        );
+        cursor_y += 36;
+    }
+
+    if let Some(ref prog) = progress_line {
+        draw_ui_text_centered(
+            buf,
+            font,
+            prog,
+            right_cx,
+            cursor_y,
+            18.0,
+            104,
+            Some(text_max_w),
+        );
+    }
+
+    // Quiet rounded wake pill near the bottom of the right page
+    let pill_w = (right_w - 110).clamp(260, 380);
+    let pill_h = 44;
+    let pill_x = right_cx - pill_w / 2;
+    let pill_y = h - 122;
+    let pill_r = (pill_h as f32) * 0.5;
+    fill_rounded_rect(
+        buf,
+        pill_x as f32,
+        pill_y as f32,
+        pill_w as f32,
+        pill_h as f32,
+        pill_r,
+        244,
+    );
+    stroke_rounded_rect(
+        buf,
+        pill_x as f32,
+        pill_y as f32,
+        pill_w as f32,
+        pill_h as f32,
+        pill_r,
+        1.5,
+        184,
+    );
+    draw_ui_text_centered(
+        buf,
+        font,
+        "Tap or press any key to wake",
+        right_cx,
+        pill_y + (pill_h - 17) / 2,
+        17.0,
+        76,
+        Some(pill_w - 28),
+    );
+}
+
+/// Interactive actions on the end-of-book Colophon / Endpaper screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColophonAction {
+    BackToPage,
+    ReturnToLibrary,
+}
+
+fn compute_colophon_layout(width: u32, height: u32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+    let w = width as i32;
+    let h = height as i32;
+    let pill_h = 64;
+    let gap = 24;
+    let pill_w = ((w - 200 - gap) / 2).clamp(210, 310);
+    let total_w = pill_w * 2 + gap;
+    let start_x = (w - total_w) / 2;
+    let pill_y = (h - 196).max((h * 72) / 100);
+    let back_btn = (start_x, pill_y, pill_w, pill_h);
+    let library_btn = (start_x + pill_w + gap, pill_y, pill_w, pill_h);
+    (back_btn, library_btn)
+}
+
+/// Render an editorial End-of-Book Colophon / Endpaper screen.
+pub fn render_book_colophon(
+    buf: &mut GrayBuffer,
+    title: &str,
+    author: &str,
+    total_pages: usize,
+    est_minutes: u32,
+    font: Option<&UiFont>,
+) {
+    let w = buf.width as i32;
+    let h = buf.height as i32;
+
+    // Soft off-white paper canvas
+    buf.fill(250);
+
+    // Classic double hairline border frame
+    stroke_rect(buf, 48, 48, w - 96, h - 96, 2, 36);
+    stroke_rect(buf, 62, 62, w - 124, h - 124, 1, 152);
+
+    // Centered "— FINIS —" small label
+    let finis_y = (h * 22) / 100;
+    draw_ui_text_centered(buf, font, "— FINIS —", w / 2, finis_y, 18.0, 108, None);
+
+    // Bold Book Title
+    let display_title = if title.trim().is_empty() {
+        "Untitled"
+    } else {
+        title.trim()
+    };
+    let title_sz: f32 = if display_title.chars().count() > 42 {
+        36.0
+    } else {
+        44.0
+    };
+    let line_step = (title_sz * 1.28).round() as i32;
+    let lines = wrap_ui_text(font, display_title, title_sz, w - 200, 4);
+    let total_title_h = (lines.len() as i32) * line_step;
+    let mut ty = (h * 41) / 100 - total_title_h / 2;
+    for line in &lines {
+        draw_ui_text_centered_bold(buf, font, line, w / 2, ty, title_sz, 16, Some(w - 180));
+        ty += line_step;
+    }
+
+    // Muted Author name
+    let mut cursor_y = ty + 14;
+    if !author.trim().is_empty() {
+        draw_ui_text_centered(
+            buf,
+            font,
+            author.trim(),
+            w / 2,
+            cursor_y,
+            24.0,
+            84,
+            Some(w - 180),
+        );
+        cursor_y += 44;
+    } else {
+        cursor_y += 16;
+    }
+
+    // Delicate ornament rule
+    draw_hline(buf, w / 2 - 64, cursor_y, 128, 1, 148);
+    fill_rect(buf, w / 2 - 2, cursor_y - 2, 5, 5, 96);
+
+    // Reading summary
+    let summary = if est_minutes >= 60 {
+        format!(
+            "{} pages  ·  ~{}h {}m read",
+            total_pages,
+            est_minutes / 60,
+            est_minutes % 60
+        )
+    } else if est_minutes > 0 {
+        format!("{} pages  ·  ~{}m read", total_pages, est_minutes)
+    } else {
+        format!("{} pages", total_pages)
+    };
+    draw_ui_text_centered(
+        buf,
+        font,
+        &summary,
+        w / 2,
+        cursor_y + 28,
+        20.0,
+        96,
+        Some(w - 180),
+    );
+
+    // Two centered modern pills: < Back to Book | Return to Library
+    let (back_btn, library_btn) = compute_colophon_layout(buf.width, buf.height);
+    draw_hud_pill(buf, back_btn, "< Back to Book", false, font);
+    draw_hud_pill(buf, library_btn, "Return to Library", true, font);
+}
+
+fn colophon_hit_test_with_rect(
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+) -> Option<(ColophonAction, Option<Rect>)> {
+    let (back_btn, library_btn) = compute_colophon_layout(width, height);
+    let ix = x as i32;
+    let iy = y as i32;
+    if in_rect(back_btn, ix, iy) {
+        return Some((
+            ColophonAction::BackToPage,
+            clamp_rect(back_btn, width, height),
+        ));
+    }
+    if in_rect(library_btn, ix, iy) {
+        return Some((
+            ColophonAction::ReturnToLibrary,
+            clamp_rect(library_btn, width, height),
+        ));
+    }
+    None
+}
+
+/// Hit-test a tap at `(x, y)` on the end-of-book Colophon screen.
+pub fn colophon_hit_test(width: u32, height: u32, x: u32, y: u32) -> Option<ColophonAction> {
+    colophon_hit_test_with_rect(width, height, x, y).map(|(a, _)| a)
+}
+
+/// Return the exact pixel `Rect` of the tapped Colophon pill at `(x, y)`.
+pub fn colophon_hit_rect(width: u32, height: u32, x: u32, y: u32) -> Option<Rect> {
+    colophon_hit_test_with_rect(width, height, x, y).and_then(|(_, r)| r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,13 +1308,17 @@ mod tests {
             clock_text: "14:32".into(),
             footer_override: Some("12 min left".into()),
             hud_visible: false,
+            chapter_tick_fracs: vec![0.0, 0.25, 0.5, 0.75, 1.0],
             ..ReaderHudState::default()
         };
 
         let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
         render_status_bar(&mut buf, &state, None);
-        // Dog-ear bookmark ribbon drew dark pixels at top-right (w - 50, 10)
-        assert!(buf.pixels[(10 * DEFAULT_WIDTH + (DEFAULT_WIDTH - 50)) as usize] < 128);
+        // Folded paper dog-ear drew recessed gray (232) in the outer top-right triangle
+        assert_eq!(
+            buf.pixels[(6 * DEFAULT_WIDTH + (DEFAULT_WIDTH - 6)) as usize],
+            232
+        );
 
         // Footer tap when HUD hidden emits CycleFooter
         assert_eq!(
@@ -718,5 +1355,230 @@ mod tests {
 
         // Editorial sleep screen smoke test
         render_editorial_sleep(&mut buf, "Empire of Silence", "Christopher Ruocchio", None);
+    }
+
+    #[test]
+    fn book_colophon_renders_and_hit_tests() {
+        let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_book_colophon(&mut buf, "Empire of Silence", "Christopher Ruocchio", 612, 510, None);
+        // Off-white paper canvas
+        assert_eq!(buf.pixels[0], 250);
+
+        let (back_btn, lib_btn) = compute_colophon_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        assert_eq!(
+            colophon_hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                (back_btn.0 + back_btn.2 / 2) as u32,
+                (back_btn.1 + back_btn.3 / 2) as u32,
+            ),
+            Some(ColophonAction::BackToPage)
+        );
+        assert_eq!(
+            colophon_hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                (lib_btn.0 + lib_btn.2 / 2) as u32,
+                (lib_btn.1 + lib_btn.3 / 2) as u32,
+            ),
+            Some(ColophonAction::ReturnToLibrary)
+        );
+        assert!(colophon_hit_rect(
+            DEFAULT_WIDTH,
+            DEFAULT_HEIGHT,
+            (lib_btn.0 + 10) as u32,
+            (lib_btn.1 + 10) as u32,
+        )
+        .is_some());
+        assert_eq!(colophon_hit_test(DEFAULT_WIDTH, DEFAULT_HEIGHT, 100, 100), None);
+    }
+
+    #[test]
+    fn landscape_sleep_spread_renders_warm_canvas_and_gutter() {
+        let mut buf = GrayBuffer::new(1448, 1072, 0);
+        render_landscape_sleep_spread(
+            &mut buf,
+            None,
+            "Empire of Silence",
+            "Christopher Ruocchio",
+            Some("Sun Eater"),
+            "Chapter 12",
+            42,
+            8100,
+            None,
+        );
+        // Warm paper-white canvas at corner
+        assert_eq!(buf.pixels[0], 252);
+        // Center gutter shadow darkest line at x = 1448 / 2
+        assert_eq!(buf.pixels[(100 * 1448 + 724) as usize], 214);
+    }
+
+    #[test]
+    fn running_header_suppressed_on_chapter_first_page_and_floating_pills() {
+        // 1. Suppress running header on page_in_chapter == 0, keep dog-ear/clock/folio; render on > 0
+        let mut state = ReaderHudState {
+            book_title: "Dune".into(),
+            chapter_title: "Chapter 1".into(),
+            page_in_book: 2,
+            page_in_chapter: 0,
+            pages_in_chapter: 12,
+            pages_in_book: 300,
+            book_paper_mode: true,
+            is_bookmarked: true,
+            clock_text: "09:45".into(),
+            hud_visible: false,
+            ..ReaderHudState::default()
+        };
+
+        let mut buf_open = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_status_bar(&mut buf_open, &state, None);
+
+        // Center top running header band stays untouched white (255) on chapter opening page
+        let header_x0 = DEFAULT_WIDTH / 2 - 100;
+        let header_x1 = DEFAULT_WIDTH / 2 + 100;
+        for y in 16..40 {
+            for x in header_x0..header_x1 {
+                assert_eq!(
+                    buf_open.pixels[(y * DEFAULT_WIDTH + x) as usize],
+                    255,
+                    "running header should be suppressed on page_in_chapter == 0 at ({x}, {y})"
+                );
+            }
+        }
+        // Dog-ear, top-right status, and bottom folio footer are still rendered
+        assert_eq!(
+            buf_open.pixels[(6 * DEFAULT_WIDTH + (DEFAULT_WIDTH - 6)) as usize],
+            232
+        );
+        let has_top_right_status = (20..40).any(|y| {
+            (DEFAULT_WIDTH - 160..DEFAULT_WIDTH - 48)
+                .any(|x| buf_open.pixels[(y * DEFAULT_WIDTH + x) as usize] < 255)
+        });
+        assert!(has_top_right_status, "top-right clock/battery must remain visible");
+        let has_folio = ((DEFAULT_HEIGHT - 50)..(DEFAULT_HEIGHT - 16)).any(|y| {
+            (DEFAULT_WIDTH / 2 - 80..DEFAULT_WIDTH / 2 + 80)
+                .any(|x| buf_open.pixels[(y * DEFAULT_WIDTH + x) as usize] < 255)
+        });
+        assert!(has_folio, "bottom folio footer must remain visible");
+
+        // On page_in_chapter > 0, running header renders in the center top band
+        state.page_in_chapter = 1;
+        let mut buf_next = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_status_bar(&mut buf_next, &state, None);
+        let has_running_header = (18..40).any(|y| {
+            (header_x0..header_x1).any(|x| buf_next.pixels[(y * DEFAULT_WIDTH + x) as usize] < 255)
+        });
+        assert!(has_running_header, "running header must render when page_in_chapter > 0");
+
+        // 2. JumpBack hit-testing when HUD hidden vs visible (solo centered)
+        state.jump_back_label = Some("p. 42".into());
+        assert_eq!(
+            hit_test(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state, DEFAULT_WIDTH / 2, DEFAULT_HEIGHT - 220),
+            None
+        );
+
+        state.hud_visible = true;
+        let jb_solo = jump_back_pill_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state)
+            .expect("jump_back pill rect should exist");
+        let layout = compute_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        assert_eq!(jb_solo.1, layout.bottom_top - 64);
+        assert_eq!(jb_solo.3, 48);
+        assert!((180..=420).contains(&jb_solo.2));
+        assert_eq!(jb_solo.0, (DEFAULT_WIDTH as i32 - jb_solo.2) / 2);
+
+        let jb_cx = (jb_solo.0 + jb_solo.2 / 2) as u32;
+        let jb_cy = (jb_solo.1 + jb_solo.3 / 2) as u32;
+        assert_eq!(
+            hit_test(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state, jb_cx, jb_cy),
+            Some(HudAction::JumpBack)
+        );
+        assert_eq!(
+            hit_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state, jb_cx, jb_cy),
+            clamp_rect(jb_solo, DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        );
+        // Tapping outside the pill dismisses HUD
+        assert_eq!(
+            hit_test(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state, DEFAULT_WIDTH / 2, 400),
+            Some(HudAction::DismissHud)
+        );
+
+        // 3. Scrubber preview rendering alone
+        let mut preview_only = state.clone();
+        preview_only.jump_back_label = None;
+        preview_only.scrubber_preview = Some("Ch 4 · p. 112 (45%)".into());
+        let sp_solo = scrubber_preview_pill_rect(
+            DEFAULT_WIDTH,
+            DEFAULT_HEIGHT,
+            &preview_only,
+            None,
+            None,
+        )
+        .expect("scrubber_preview pill rect should exist");
+        assert_eq!(sp_solo.1, layout.bottom_top - 58);
+        assert_eq!(sp_solo.3, 44);
+        assert_eq!(sp_solo.0, (DEFAULT_WIDTH as i32 - sp_solo.2) / 2);
+
+        let mut buf_preview = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_reader_hud(&mut buf_preview, &preview_only, None);
+        // Dark pill interior (fill = 22) in top padding, white text (255) across center row
+        let pad_px = buf_preview.pixels
+            [((sp_solo.1 + 4) as u32 * DEFAULT_WIDTH + (sp_solo.0 + sp_solo.2 / 2) as u32) as usize];
+        assert_eq!(pad_px, 22);
+        let has_white_preview_text = (sp_solo.1 + 12..sp_solo.1 + 32).any(|y| {
+            (sp_solo.0 + 16..sp_solo.0 + sp_solo.2 - 16)
+                .any(|x| buf_preview.pixels[(y as u32 * DEFAULT_WIDTH + x as u32) as usize] == 255)
+        });
+        assert!(has_white_preview_text, "scrubber_preview must render white text");
+
+        // 4. Both JumpBack and Scrubber Preview simultaneously: left-aligned JumpBack + non-overlapping preview
+        state.jump_back_label = Some("Chapter 12: Long Return Destination".into());
+        state.scrubber_preview = Some("Chapter 18: Epilogue · p. 410 (98%)".into());
+        let jb_both = jump_back_pill_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state)
+            .expect("jump_back pill rect should exist with preview");
+        assert_eq!(jb_both.0, PAD_X);
+        let sp_both = scrubber_preview_pill_rect(
+            DEFAULT_WIDTH,
+            DEFAULT_HEIGHT,
+            &state,
+            Some(jb_both),
+            None,
+        )
+        .expect("scrubber_preview pill rect should exist with jump_back");
+        assert!(
+            jb_both.0 + jb_both.2 + 16 <= sp_both.0,
+            "jump_back ({jb_both:?}) and scrubber_preview ({sp_both:?}) must never overlap"
+        );
+        assert!(sp_both.0 + sp_both.2 <= DEFAULT_WIDTH as i32 - PAD_X);
+
+        let mut buf_both = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_reader_hud(&mut buf_both, &state, None);
+        assert_eq!(
+            hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                &state,
+                (jb_both.0 + jb_both.2 / 2) as u32,
+                (jb_both.1 + jb_both.3 / 2) as u32,
+            ),
+            Some(HudAction::JumpBack)
+        );
+        assert_eq!(
+            hit_rect(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                &state,
+                (jb_both.0 + jb_both.2 / 2) as u32,
+                (jb_both.1 + jb_both.3 / 2) as u32,
+            ),
+            clamp_rect(jb_both, DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        );
+        // Empty whitespace-only strings produce no pill or JumpBack hit
+        state.jump_back_label = Some("   ".into());
+        state.scrubber_preview = Some(String::new());
+        assert_eq!(jump_back_pill_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state), None);
+        assert_eq!(
+            scrubber_preview_pill_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state, None, None),
+            None
+        );
     }
 }

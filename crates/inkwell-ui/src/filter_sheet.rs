@@ -54,7 +54,7 @@ struct FilterLayout {
 fn compute_layout(width: u32, height: u32) -> FilterLayout {
     let w = width as i32;
     let h = height as i32;
-    let sheet_top = 110;
+    let sheet_top = if w > h { 44 } else { 110 };
 
     let close_sz = 62;
     let btn_y = sheet_top + 32;

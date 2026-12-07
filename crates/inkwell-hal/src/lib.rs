@@ -44,3 +44,4 @@ pub mod kindle;
 #[cfg(not(target_os = "linux"))]
 pub mod simulator;
 pub mod sleep_cover;
+pub mod wifi;

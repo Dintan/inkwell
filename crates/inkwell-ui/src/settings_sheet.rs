@@ -72,6 +72,8 @@ pub enum SettingsAction {
     ToggleLandscape,
     ToggleWifi,
     ToggleUploadServer,
+    ToggleBookPaperMode,
+    ToggleSeriesStacks,
     TriggerSleepCover,
     Close,
 }
@@ -106,6 +108,7 @@ struct SheetLayout {
     disp_row_h: [i32; 3],
     brightness_slider: (i32, i32, i32),
     warmth_slider: (i32, i32, i32),
+    paper_btn: (i32, i32, i32, i32),
     dark_btn: (i32, i32, i32, i32),
     rotate_btn: (i32, i32, i32, i32),
     wifi_btn: (i32, i32, i32, i32),
@@ -115,7 +118,8 @@ struct SheetLayout {
 fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout {
     let w = width as i32;
     let h = height as i32;
-    let top = (h - SHEET_H).max(40);
+    let sheet_h = if h < 1200 { 520 } else { SHEET_H };
+    let top = (h - sheet_h).max(40);
     let mid_x = w / 2;
 
     // Header row: drag handle + FULL-WIDTH segmented pill tabs + circular close button
@@ -221,12 +225,13 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
         )
     };
 
-    let act_h = 68;
+    let act_h = 66;
     let act_y = disp_row_y[act_row_idx] + (disp_row_h[act_row_idx] - act_h) / 2;
-    let act_gap = 12;
+    let act_gap = 10;
     let act_total_w = w - 2 * PAD_X;
-    let act_w = ((act_total_w - 3 * act_gap) / 4).max(110);
-    let dark_btn = (PAD_X, act_y, act_w, act_h);
+    let act_w = ((act_total_w - 4 * act_gap) / 5).max(96);
+    let paper_btn = (PAD_X, act_y, act_w, act_h);
+    let dark_btn = (paper_btn.0 + act_w + act_gap, act_y, act_w, act_h);
     let rotate_btn = (dark_btn.0 + act_w + act_gap, act_y, act_w, act_h);
     let wifi_btn = (rotate_btn.0 + act_w + act_gap, act_y, act_w, act_h);
     let sleep_x = wifi_btn.0 + act_w + act_gap;
@@ -259,6 +264,7 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
         disp_row_h,
         brightness_slider,
         warmth_slider,
+        paper_btn,
         dark_btn,
         rotate_btn,
         wifi_btn,
@@ -274,6 +280,7 @@ fn in_rect(rect: (i32, i32, i32, i32), x: i32, y: i32) -> bool {
 #[derive(Debug, Clone, Copy)]
 struct ShelfSettingsLayout {
     top: i32,
+    stacks_btn: (i32, i32, i32, i32),
     close_btn: (i32, i32, i32, i32),
     font_prev: (i32, i32, i32, i32),
     font_next: (i32, i32, i32, i32),
@@ -295,12 +302,15 @@ struct ShelfSettingsLayout {
 fn compute_shelf_settings_layout(width: u32, height: u32) -> ShelfSettingsLayout {
     let w = width as i32;
     let h = height as i32;
-    let sheet_h = 564;
+    let sheet_h = if h < 1200 { 492 } else { 564 };
     let top = (h - sheet_h).max(40);
     let mid_x = w / 2;
 
     let close_sz = 60;
     let close_btn = (w - PAD_X - close_sz, top + 30, close_sz, close_sz);
+    let stacks_w = 186;
+    let stacks_h = 52;
+    let stacks_btn = (close_btn.0 - 16 - stacks_w, top + 34, stacks_w, stacks_h);
 
     let content_top = top + 108;
     let content_h = (h - content_top - 20).max(320);
@@ -354,6 +364,7 @@ fn compute_shelf_settings_layout(width: u32, height: u32) -> ShelfSettingsLayout
 
     ShelfSettingsLayout {
         top,
+        stacks_btn,
         close_btn,
         font_prev,
         font_next,
@@ -393,6 +404,14 @@ pub fn render_shelf_settings_sheet(
     fill_rounded_rect(buf, ((w - handle_w) / 2) as f32, (l.top + 13) as f32, handle_w as f32, 6.0, 3.0, 205);
 
     draw_ui_text(buf, font, "Settings", PAD_X, l.top + 44, 28.0, 14, None);
+
+    draw_action_pill(
+        buf,
+        l.stacks_btn,
+        if settings.shelf_stack_series { "Stacks: On" } else { "Stacks: Off" },
+        settings.shelf_stack_series,
+        font,
+    );
 
     let (cx, cy, cw, ch) = l.close_btn;
     fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, (ch as f32) * 0.5, 238);
@@ -514,6 +533,12 @@ fn shelf_settings_hit_test_with_rect(
 
     if iy < l.top {
         return Some((SettingsAction::Close, None));
+    }
+    if in_rect(l.stacks_btn, ix, iy) {
+        return Some((
+            SettingsAction::ToggleSeriesStacks,
+            clamp_rect(l.stacks_btn, width, height),
+        ));
     }
     if in_rect(l.close_btn, ix, iy) {
         return Some((
@@ -869,7 +894,14 @@ fn render_display_tab(
         );
     }
 
-    // --- Bottom Actions: Dark Mode | Rotate | WiFi | Sleep Cover ---
+    // --- Bottom Actions: Paper/Classic | Dark Mode | Rotate | WiFi | Sleep ---
+    draw_action_pill(
+        buf,
+        l.paper_btn,
+        if settings.book_paper_mode { "Paper" } else { "Classic" },
+        settings.book_paper_mode,
+        font,
+    );
     draw_action_pill(
         buf,
         l.dark_btn,
@@ -891,7 +923,7 @@ fn render_display_tab(
         wifi_enabled,
         font,
     );
-    draw_action_pill(buf, l.sleep_cover_btn, "Sleep Cover", true, font);
+    draw_action_pill(buf, l.sleep_cover_btn, "Sleep", true, font);
 }
 
 fn draw_action_pill(
@@ -1165,6 +1197,12 @@ fn hit_test_with_rect(
                 }
             }
 
+            if in_rect(l.paper_btn, ix, iy) {
+                return Some((
+                    SettingsAction::ToggleBookPaperMode,
+                    clamp_rect(l.paper_btn, width, height),
+                ));
+            }
             if in_rect(l.dark_btn, ix, iy) {
                 return Some((
                     SettingsAction::ToggleDarkMode,
@@ -1237,6 +1275,17 @@ mod tests {
                 DEFAULT_HEIGHT,
                 SettingsTab::Display,
                 true,
+                (l.paper_btn.0 + l.paper_btn.2 / 2) as u32,
+                (l.paper_btn.1 + l.paper_btn.3 / 2) as u32,
+            ),
+            Some(SettingsAction::ToggleBookPaperMode)
+        );
+        assert_eq!(
+            hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                SettingsTab::Display,
+                true,
                 (l.rotate_btn.0 + l.rotate_btn.2 / 2) as u32,
                 (l.rotate_btn.1 + l.rotate_btn.3 / 2) as u32,
             ),
@@ -1263,6 +1312,16 @@ mod tests {
             None,
         );
         let sl = compute_shelf_settings_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        assert_eq!(
+            shelf_settings_hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                false,
+                (sl.stacks_btn.0 + sl.stacks_btn.2 / 2) as u32,
+                (sl.stacks_btn.1 + sl.stacks_btn.3 / 2) as u32,
+            ),
+            Some(SettingsAction::ToggleSeriesStacks)
+        );
         assert_eq!(
             shelf_settings_hit_test(
                 DEFAULT_WIDTH,

@@ -22,6 +22,7 @@ const NAV_BTN_W: i32 = 168;
 pub struct TocRow {
     pub label: String,
     pub chapter_index: usize,
+    pub start_page: usize,
 }
 
 /// A single row in the Bookmarks tab of the TOC drawer.
@@ -62,7 +63,11 @@ fn compute_layout(width: u32, height: u32) -> TocLayout {
     let w = width as i32;
     let h = height as i32;
 
-    let top = PANEL_TOP_Y.min((h - 320).max(0));
+    let top = if w > h {
+        52
+    } else {
+        PANEL_TOP_Y.min((h - 320).max(0))
+    };
     let header_y = top + TOP_BORDER_H;
     let close_btn = (w - CLOSE_BTN_W, header_y, CLOSE_BTN_W, HEADER_RAIL_H);
 
@@ -332,25 +337,66 @@ pub fn render_toc_sheet(
                 );
                 draw_vline(buf, INDEX_COL_W, ry, rh, 2, rule_fg);
 
-                // Main chapter label (truncated cleanly) + right "NOW" badge on active row
+                // Main chapter label + optional printed dot-leaders & right-aligned page number
                 let label_x = INDEX_COL_W + 24;
-                let right_reserve = if is_active { 104 } else { PAD_X };
-                let label_max_w = (w - label_x - right_reserve).max(80);
                 let label_y = ry + (rh - 22) / 2;
-                draw_ui_text(
-                    buf,
-                    font,
-                    &row.label,
-                    label_x,
-                    label_y,
-                    22.0,
-                    fg,
-                    Some(label_max_w),
-                );
 
-                if is_active {
-                    let now_y = ry + (rh - 18) / 2;
-                    draw_ui_text_right(buf, font, "NOW", w - PAD_X, now_y, 18.0, 255, None);
+                if row.start_page > 0 {
+                    let page_str = row.start_page.to_string();
+                    let page_w = crate::draw::measure_ui_text(font, &page_str, 20.0);
+                    let page_fg = if is_active { 230u8 } else { 92u8 };
+                    let page_y = ry + (rh - 20) / 2;
+                    draw_ui_text_right(buf, font, &page_str, w - PAD_X, page_y, 20.0, page_fg, None);
+
+                    let right_edge = if is_active {
+                        let now_x = w - PAD_X - page_w - 16;
+                        let now_w = crate::draw::measure_ui_text(font, "NOW", 16.0);
+                        let now_y = ry + (rh - 16) / 2;
+                        draw_ui_text_right(buf, font, "NOW", now_x, now_y, 16.0, 255, None);
+                        now_x - now_w - 14
+                    } else {
+                        w - PAD_X - page_w - 14
+                    };
+
+                    let label_max_w = (right_edge - label_x).max(80);
+                    draw_ui_text(
+                        buf,
+                        font,
+                        &row.label,
+                        label_x,
+                        label_y,
+                        22.0,
+                        fg,
+                        Some(label_max_w),
+                    );
+
+                    // Classic printed dot-leaders filling the gap between title and page number
+                    let title_w = crate::draw::measure_ui_text(font, &row.label, 22.0).min(label_max_w);
+                    let mut dot_x = label_x + title_w + 14;
+                    let dot_y = ry + rh / 2 + 4;
+                    let dot_fg = if is_active { 164u8 } else { 156u8 };
+                    while dot_x + 2 < right_edge {
+                        fill_rect(buf, dot_x, dot_y, 2, 2, dot_fg);
+                        dot_x += 12;
+                    }
+                } else {
+                    let right_reserve = if is_active { 104 } else { PAD_X };
+                    let label_max_w = (w - label_x - right_reserve).max(80);
+                    draw_ui_text(
+                        buf,
+                        font,
+                        &row.label,
+                        label_x,
+                        label_y,
+                        22.0,
+                        fg,
+                        Some(label_max_w),
+                    );
+
+                    if is_active {
+                        let now_y = ry + (rh - 18) / 2;
+                        draw_ui_text_right(buf, font, "NOW", w - PAD_X, now_y, 18.0, 255, None);
+                    }
                 }
             } else {
                 // Empty trailing slot keeps the exposed structural index rail consistent
@@ -641,6 +687,7 @@ mod tests {
             .map(|i| TocRow {
                 label: format!("Chapter {:02}: The Long Journey", i + 1),
                 chapter_index: i + 2, // offset by 2 to verify chapter_index != row_index
+                start_page: i * 18 + 1,
             })
             .collect()
     }
