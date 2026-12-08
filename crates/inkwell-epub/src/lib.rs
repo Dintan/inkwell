@@ -1435,8 +1435,13 @@ fn search_plain_text_hits(
 
 fn is_standalone_note_xhtml(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("<img") || lower.contains("<table") || lower.contains("<svg")
-        || lower.contains("<h1") || lower.contains("<h2") || lower.contains("<h3")
+    if lower.contains("<img")
+        || lower.contains("<table")
+        || lower.contains("<svg")
+        || lower.contains("<h1")
+        || lower.contains("<h2")
+        || lower.contains("<h3")
+        || lower.contains("<h4")
     {
         return false;
     }
@@ -1450,9 +1455,9 @@ fn is_standalone_note_xhtml(raw: &str) -> bool {
     {
         return true;
     }
-    // Single-paragraph endnote files with a back-link (`href="c...xhtml#..."`)
-    let p_count = lower.matches("<p").count();
-    p_count <= 2 && lower.contains("<a href=") && lower.contains('#')
+    // Short heading-less, image-less trailing fragment files (<= 3 paragraphs)
+    // created when KFX/AZW3->EPUB splits each endnote/appendix note into its own file.
+    lower.matches("<p").count() <= 3
 }
 
 fn collect_cross_file_ids_from_blocks(blocks: &[Block], out: &mut Vec<String>) {
