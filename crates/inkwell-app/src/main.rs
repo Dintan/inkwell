@@ -1073,9 +1073,16 @@ impl AppState {
             && q.is_empty()
         {
             let mut series_counts: HashMap<String, usize> = HashMap::new();
+            let mut series_authors: HashMap<String, std::collections::HashSet<String>> =
+                HashMap::new();
             for b in &filtered {
                 if let Some(s) = b.series.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    *series_counts.entry(s.to_ascii_lowercase()).or_insert(0) += 1;
+                    let key = s.to_ascii_lowercase();
+                    *series_counts.entry(key.clone()).or_insert(0) += 1;
+                    let norm_a = normalize_author(&b.author).trim().to_ascii_lowercase();
+                    if !norm_a.is_empty() && norm_a != "unknown author" {
+                        series_authors.entry(key).or_default().insert(norm_a);
+                    }
                 }
             }
             let mut stacked: Vec<BookEntry> = Vec::with_capacity(filtered.len());
@@ -1086,6 +1093,9 @@ impl AppState {
                     let key = s.to_ascii_lowercase();
                     let count = series_counts.get(&key).copied().unwrap_or(1);
                     if count >= 2 {
+                        let multi_author = series_authors
+                            .get(&key)
+                            .map_or(false, |authors| authors.len() >= 2);
                         if let Some(&idx) = seen_series.get(&key) {
                             let existing = &mut stacked[idx];
                             let b_rank = (
@@ -1104,9 +1114,15 @@ impl AppState {
                                 let stack_count = existing.stack_count;
                                 *existing = b;
                                 existing.stack_count = stack_count;
+                                if multi_author {
+                                    existing.author = "Various Authors".to_string();
+                                }
                             }
                         } else {
                             b.stack_count = count;
+                            if multi_author {
+                                b.author = "Various Authors".to_string();
+                            }
                             let idx = stacked.len();
                             seen_series.insert(key, idx);
                             stacked.push(b);
@@ -1115,6 +1131,25 @@ impl AppState {
                     }
                 }
                 stacked.push(b);
+            }
+            if matches!(self.shelf_state.sort, ShelfSort::Author) {
+                stacked.sort_by(|a, b| {
+                    normalize_author(&a.author)
+                        .to_ascii_lowercase()
+                        .cmp(&normalize_author(&b.author).to_ascii_lowercase())
+                        .then_with(|| {
+                            a.series
+                                .as_deref()
+                                .unwrap_or_else(|| clean_display_title(&a.title))
+                                .to_ascii_lowercase()
+                                .cmp(
+                                    &b.series
+                                        .as_deref()
+                                        .unwrap_or_else(|| clean_display_title(&b.title))
+                                        .to_ascii_lowercase(),
+                                )
+                        })
+                });
             }
             filtered = stacked;
         } else {
