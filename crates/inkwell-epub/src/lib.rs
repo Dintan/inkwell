@@ -667,10 +667,37 @@ impl EpubBook {
                     };
                     let (_dt, mut blocks, _fn) =
                         xhtml::parse_xhtml_chapter(&xhtml_text, &stylesheet, &mut loader);
+                    for blk in &mut blocks {
+                        if let Block::Paragraph { style, .. } = blk {
+                            // Normalize huge `<aside>` margins (e.g. 2.96em + 2.25em) and
+                            // zero-margin `<p>` runs into uniform, readable endnote spacing.
+                            style.align = TextAlign::Left;
+                            style.text_indent_em = 0.0;
+                            style.margin_top_em = 0.1;
+                            style.margin_bottom_em = 0.55;
+                        }
+                    }
                     merged_blocks.append(&mut blocks);
                 }
             }
             if !merged_blocks.is_empty() {
+                merged_blocks.insert(
+                    0,
+                    Block::Heading {
+                        level: 2,
+                        style: BlockStyle {
+                            align: TextAlign::Center,
+                            margin_top_em: 0.4,
+                            margin_bottom_em: 1.0,
+                            ..Default::default()
+                        },
+                        spans: vec![StyledSpan {
+                            text: "NOTES".to_string(),
+                            bold: true,
+                            ..Default::default()
+                        }],
+                    },
+                );
                 let notes_idx = chapters.len();
                 chapters.push(Chapter {
                     title: "Notes".to_string(),
