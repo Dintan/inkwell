@@ -550,11 +550,39 @@ impl EpubBook {
                 .or_insert_with(|| item.label.clone());
         }
 
+        // Collapse trailing runs of >= 3 tiny standalone footnote/endnote spine files
+        // (common in KFX/AZW3-converted EPUBs like LotR & The Silmarillion, where
+        // each 1-line note would otherwise become its own 1-line chapter/page).
+        let mut trail_start = spine_hrefs.len();
+        while trail_start > 0 {
+            let idx = trail_start - 1;
+            if chapter_toc_titles.contains_key(&idx) {
+                break;
+            }
+            let href = &spine_hrefs[idx];
+            let sz = zip_entry_uncompressed_size(&mut archive, href);
+            if sz == 0 || sz > 2600 {
+                break;
+            }
+            let Ok(raw) = read_zip_string(&mut archive, href) else {
+                break;
+            };
+            if !is_standalone_note_xhtml(&raw) {
+                break;
+            }
+            trail_start = idx;
+        }
+        let trailing_note_hrefs: Vec<String> = if spine_hrefs.len() - trail_start >= 3 {
+            spine_hrefs.split_off(trail_start)
+        } else {
+            Vec::new()
+        };
+
         // 6. Populate chapters (eagerly parsed for `open`, or lightweight placeholders for `open_lazy`)
-        let mut chapters = Vec::with_capacity(spine_hrefs.len());
-        let mut spine_zip_paths = Vec::with_capacity(spine_hrefs.len());
-        let mut chapter_byte_lens = Vec::with_capacity(spine_hrefs.len());
-        let mut chapter_loaded = Vec::with_capacity(spine_hrefs.len());
+        let mut chapters = Vec::with_capacity(spine_hrefs.len() + usize::from(!trailing_note_hrefs.is_empty()));
+        let mut spine_zip_paths = Vec::with_capacity(spine_hrefs.len() + usize::from(!trailing_note_hrefs.is_empty()));
+        let mut chapter_byte_lens = Vec::with_capacity(spine_hrefs.len() + usize::from(!trailing_note_hrefs.is_empty()));
+        let mut chapter_loaded = Vec::with_capacity(spine_hrefs.len() + usize::from(!trailing_note_hrefs.is_empty()));
 
         for (idx, href) in spine_hrefs.iter().enumerate() {
             let raw_len = zip_entry_uncompressed_size(&mut archive, href);
@@ -592,8 +620,10 @@ impl EpubBook {
                 read_zip_bytes(&mut archive, &img_path).ok()
             };
 
-            let (doc_title, blocks, footnotes) =
+            let (doc_title, blocks, mut footnotes) =
                 xhtml::parse_xhtml_chapter(&xhtml_text, &stylesheet, &mut loader);
+            drop(loader);
+            resolve_cross_file_footnotes(&mut archive, &chapter_dir, &blocks, &mut footnotes);
 
             let ch_title = chapter_toc_titles
                 .get(&idx)
@@ -621,6 +651,43 @@ impl EpubBook {
             spine_zip_paths.push(href.clone());
             chapter_byte_lens.push(raw_len);
             chapter_loaded.push(true);
+        }
+
+        // Append merged "Notes" chapter if trailing standalone note files were collapsed
+        if !trailing_note_hrefs.is_empty() {
+            let mut merged_blocks = Vec::new();
+            let mut merged_len = 0usize;
+            for href in &trailing_note_hrefs {
+                merged_len += zip_entry_uncompressed_size(&mut archive, href);
+                if let Ok(xhtml_text) = read_zip_string(&mut archive, href) {
+                    let chapter_dir = parent_dir(href);
+                    let mut loader = |rel_src: &str| -> Option<Vec<u8>> {
+                        let img_path = resolve_zip_path(&chapter_dir, rel_src);
+                        read_zip_bytes(&mut archive, &img_path).ok()
+                    };
+                    let (_dt, mut blocks, _fn) =
+                        xhtml::parse_xhtml_chapter(&xhtml_text, &stylesheet, &mut loader);
+                    merged_blocks.append(&mut blocks);
+                }
+            }
+            if !merged_blocks.is_empty() {
+                let notes_idx = chapters.len();
+                chapters.push(Chapter {
+                    title: "Notes".to_string(),
+                    href: trailing_note_hrefs[0].clone(),
+                    blocks: merged_blocks,
+                    footnotes: HashMap::new(),
+                });
+                spine_zip_paths.push(trailing_note_hrefs[0].clone());
+                chapter_byte_lens.push(merged_len.max(1));
+                chapter_loaded.push(true);
+                if !toc.is_empty() {
+                    toc.push(TocItem {
+                        label: "Notes".to_string(),
+                        chapter_index: notes_idx,
+                    });
+                }
+            }
         }
 
         // If TOC was empty, synthesize from chapters
@@ -683,8 +750,10 @@ impl EpubBook {
             read_zip_bytes(&mut archive, &img_path).ok()
         };
 
-        let (doc_title, blocks, footnotes) =
+        let (doc_title, blocks, mut footnotes) =
             xhtml::parse_xhtml_chapter(&xhtml_text, &self.cached_css, &mut loader);
+        drop(loader);
+        resolve_cross_file_footnotes(&mut archive, &chapter_dir, &blocks, &mut footnotes);
 
         let has_toc_title = self.toc.iter().any(|t| t.chapter_index == index);
         if !has_toc_title {
@@ -1360,6 +1429,78 @@ fn search_plain_text_hits(
             pos = end.max(pos + q_len);
         } else {
             pos += 1;
+        }
+    }
+}
+
+fn is_standalone_note_xhtml(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("<img") || lower.contains("<table") || lower.contains("<svg")
+        || lower.contains("<h1") || lower.contains("<h2") || lower.contains("<h3")
+    {
+        return false;
+    }
+    if lower.contains("epub:type=\"footnote\"")
+        || lower.contains("epub:type='footnote'")
+        || lower.contains("epub:type=\"endnote\"")
+        || lower.contains("epub:type='endnote'")
+        || lower.contains("epub:type=\"rearnote\"")
+        || lower.contains("role=\"doc-footnote\"")
+        || lower.contains("role=\"doc-endnote\"")
+    {
+        return true;
+    }
+    // Single-paragraph endnote files with a back-link (`href="c...xhtml#..."`)
+    let p_count = lower.matches("<p").count();
+    p_count <= 2 && lower.contains("<a href=") && lower.contains('#')
+}
+
+fn collect_cross_file_ids_from_blocks(blocks: &[Block], out: &mut Vec<String>) {
+    for block in blocks {
+        let spans = match block {
+            Block::Paragraph { spans, .. } | Block::Heading { spans, .. } => spans,
+            _ => continue,
+        };
+        for span in spans {
+            if let Some(id) = span.footnote_id.as_ref() {
+                if id.starts_with("__file__:") && !out.iter().any(|existing| existing == id) {
+                    out.push(id.clone());
+                }
+            }
+        }
+    }
+}
+
+fn resolve_cross_file_footnotes(
+    archive: &mut ZipArchive<std::fs::File>,
+    chapter_dir: &str,
+    blocks: &[Block],
+    footnotes: &mut HashMap<String, String>,
+) {
+    let mut keys = Vec::new();
+    collect_cross_file_ids_from_blocks(blocks, &mut keys);
+    if keys.is_empty() {
+        return;
+    }
+    let mut file_cache: HashMap<String, String> = HashMap::new();
+    for key in keys {
+        if footnotes.contains_key(&key) {
+            continue;
+        }
+        let target = &key["__file__:".len()..];
+        let mut parts = target.splitn(2, '#');
+        let file_part = parts.next().unwrap_or("");
+        let frag = parts.next().filter(|s| !s.is_empty());
+        let zip_path = resolve_zip_path(chapter_dir, file_part);
+        if !file_cache.contains_key(&zip_path) {
+            if let Ok(raw) = read_zip_string(archive, &zip_path) {
+                file_cache.insert(zip_path.clone(), raw);
+            }
+        }
+        if let Some(raw) = file_cache.get(&zip_path) {
+            if let Some(note_text) = xhtml::extract_footnote_from_xhtml(raw, frag) {
+                footnotes.insert(key, note_text);
+            }
         }
     }
 }

@@ -228,23 +228,11 @@ fn compute_layout(width: u32, height: u32, grid: ShelfGrid, list_rows: usize) ->
     };
 
     let max_cover_h = ((content_h - (rows as i32 + 1) * min_gap) / rows as i32 - meta_h).max(120);
-    let (cover_w, cover_h) = if cols == 2 {
-        // Portrait 2x2: keep true book aspect ratio centered inside a full-width framed card slot
-        let pad_cover_h = (max_cover_h - 18).max(120);
-        let cw = (slot_w - 28).min(((pad_cover_h as f32) * COVER_ASPECT).floor() as i32);
-        let ch = ((cw as f32) / COVER_ASPECT).round() as i32;
-        (cw, ch)
-    } else {
-        // Lock natural 0.74 portrait cover aspect ratio in every grid mode (portrait & landscape)
-        let cw = slot_w.min(((max_cover_h as f32) * COVER_ASPECT).floor() as i32);
-        let ch = ((cw as f32) / COVER_ASPECT).round() as i32;
-        (cw, ch)
-    };
-    let cell_h = if cols == 2 {
-        cover_h + meta_h + 20
-    } else {
-        cover_h + meta_h
-    };
+    // Lock natural 0.74 portrait cover aspect ratio in every grid mode (portrait & landscape)
+    let cw = slot_w.min(((max_cover_h as f32) * COVER_ASPECT).floor() as i32);
+    let ch = ((cw as f32) / COVER_ASPECT).round() as i32;
+    let (cover_w, cover_h) = (cw, ch);
+    let cell_h = cover_h + meta_h;
 
     let slack_y = (content_h - cell_h * rows as i32).max(0);
     let row_gap = (slack_y / (rows as i32 + 1)).max(min_gap);
@@ -840,15 +828,8 @@ pub fn render_shelf(
                     display_title
                 };
 
-                // In 2x2 mode, frame each full-width column slot as a clean paper card so outer
-                // margins match 3x2, 4x3, and List view to the pixel without distorting cover art.
-                let (cx, cy, meta_x, meta_w) = if layout.cols == 2 {
-                    fill_rounded_rect(buf, slot_x as f32, slot_y as f32, slot_w as f32, slot_h as f32, 12.0, 248);
-                    stroke_rounded_rect(buf, slot_x as f32, slot_y as f32, slot_w as f32, slot_h as f32, 12.0, 1.5, 212);
-                    (slot_x + (slot_w - cw) / 2, slot_y + 14, slot_x + 18, slot_w - 36)
-                } else {
-                    (slot_x + (slot_w - cw) / 2, slot_y, slot_x, slot_w)
-                };
+                let (cx, cy, meta_x, meta_w) =
+                    (slot_x + (slot_w - cw) / 2, slot_y, slot_x, slot_w);
 
                 // Series Stack: 2 layered offset book-edge cards peeking out behind the top-right
                 if is_stack {

@@ -203,7 +203,11 @@ fn contains_tag(node: &Handle, target: &str) -> bool {
     false
 }
 
-/// Detect whether an `<a>` element is a footnote reference and return its target fragment ID.
+/// Detect whether an `<a>` element is a footnote reference and return its target ID.
+///
+/// Same-document references (`#fn1`) return `"fn1"`; cross-file references
+/// (`notes.xhtml` or `notes.xhtml#fn1`) return `"__file__:notes.xhtml"` /
+/// `"__file__:notes.xhtml#fn1"` so `inkwell-epub` can resolve them from the archive.
 fn detect_noteref_id(
     node: &Handle,
     attrs: &[html5ever::Attribute],
@@ -211,7 +215,10 @@ fn detect_noteref_id(
     in_sup: bool,
 ) -> Option<String> {
     let href = get_attr(attrs, "href")?;
-    let frag = extract_fragment(&href)?;
+    let trimmed = href.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
 
     let epub_type = get_epub_type(attrs)
         .unwrap_or_default()
@@ -228,12 +235,67 @@ fn detect_noteref_id(
         let cl = c.to_ascii_lowercase();
         cl.contains("noteref") || cl.contains("footnote") || cl == "fn" || cl == "fnref"
     });
-
-    if is_noteref_attr || is_noteref_class || in_sup || contains_tag(node, "sup") {
-        Some(frag)
-    } else {
-        None
+    let looks_like_noteref =
+        is_noteref_attr || is_noteref_class || in_sup || contains_tag(node, "sup");
+    if !looks_like_noteref {
+        return None;
     }
+
+    if trimmed.starts_with('#') {
+        return extract_fragment(trimmed);
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("javascript:")
+    {
+        return None;
+    }
+
+    let file_part = trimmed.split('#').next().unwrap_or("");
+    let file_lower = file_part.to_ascii_lowercase();
+    if file_lower.ends_with(".xhtml") || file_lower.ends_with(".html") || file_lower.ends_with(".htm")
+    {
+        Some(format!("__file__:{trimmed}"))
+    } else {
+        extract_fragment(trimmed)
+    }
+}
+
+/// Extract clean footnote text from a standalone or target XHTML document.
+pub(crate) fn extract_footnote_from_xhtml(xhtml: &str, frag: Option<&str>) -> Option<String> {
+    let mut cursor = Cursor::new(xhtml.as_bytes());
+    let dom = html5ever::parse_document(RcDom::default(), Default::default())
+        .from_utf8()
+        .read_from(&mut cursor)
+        .ok()?;
+    let body = find_element(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
+    let target = frag
+        .and_then(|id| find_element_by_id(&body, id))
+        .or_else(|| find_element(&body, "aside"))
+        .unwrap_or(body);
+    let text = clean_footnote_text(&collect_plain_text(&target));
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn find_element_by_id(node: &Handle, target_id: &str) -> Option<Handle> {
+    for child in node.children.borrow().iter() {
+        if let NodeData::Element { ref attrs, .. } = child.data {
+            if get_attr(&attrs.borrow(), "id").as_deref() == Some(target_id) {
+                return Some(child.clone());
+            }
+        }
+        if let Some(found) = find_element_by_id(child, target_id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn collect_noteref_targets(node: &Handle, in_sup: bool, out: &mut HashSet<String>) {
