@@ -1835,6 +1835,47 @@ mod linux_hal {
             Ok(self.state.poll_long_press(after_ms))
         }
 
+        /// Poll ONLY power-button and magnetic Hall-cover `evdev` devices (ignoring touchscreen)
+        /// for up to `timeout_ms` milliseconds. Returns `true` if a real user wake key/switch fired.
+        pub fn poll_power_wake(&mut self, timeout_ms: i32) -> bool {
+            if self.power_files.is_empty() {
+                if timeout_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(timeout_ms as u64));
+                }
+                return false;
+            }
+            let mut pollfds: Vec<libc::pollfd> = self
+                .power_files
+                .iter()
+                .map(|pf| libc::pollfd {
+                    fd: pf.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
+            let ready = unsafe {
+                libc::poll(
+                    pollfds.as_mut_ptr(),
+                    pollfds.len() as libc::nfds_t,
+                    timeout_ms,
+                )
+            };
+            if ready <= 0 {
+                return false;
+            }
+            let mut woke = false;
+            for (i, pf) in self.power_files.iter_mut().enumerate() {
+                if (pollfds[i].revents & libc::POLLIN) != 0 {
+                    for ev in read_evdev_events(pf) {
+                        if (ev.type_ == EV_KEY && ev.code == KEY_POWER) || ev.type_ == EV_SW {
+                            woke = true;
+                        }
+                    }
+                }
+            }
+            woke
+        }
+
         /// Drain any buffered evdev events (e.g. duplicate wake key press right after kernel suspend).
         pub fn drain_pending(&mut self) {
             self.pending_events.clear();
@@ -2120,43 +2161,98 @@ mod linux_hal {
 
             // Enter real Linux kernel suspend (`mem`) once the sleep cover has finished painting
             // so the Kindle draws microamps with Inkwell's cover frozen on screen and zero Amazon
-            // screensaver overwrite. Pressing Power or opening a magnetic case resumes right here.
+            // screensaver overwrite.
+            //
+            // Critical power-saving invariants (matching stock Kindle / KOReader):
+            // 1. Power down WiFi before `mem` suspend so `WLAN timeout` / `wlan0` IRQ never holds
+            //    wakelocks or wakes the SoC overnight (restored on real user wake if it was on).
+            // 2. Wait for MediaTek `hwtcon_wakelock` / `cmdq_wakelock` to finish releasing after the
+            //    sleep cover flush, and retry automatically if `/sys/power/state` returns `EBUSY`.
+            // 3. After `mem` returns `Ok(())`, verify a real user wake (Power button / Hall cover
+            //    IRQ counter increment or `evdev` event). Spurious RTC / battery-gauge wakeups
+            //    immediately re-enter `mem` suspend without turning on the frontlight or waking UI.
             if just_entered_sleep {
+                let wifi_was_enabled = hw.wifi_enabled();
+                hw.set_cpu_boost(false);
+                if wifi_was_enabled {
+                    info!("Disabling WiFi prior to deep sleep (will restore on wake)");
+                    hw.set_wifi_enabled(false);
+                }
                 if !display.wait_for_update_complete(display.last_marker()) {
-                    std::thread::sleep(Duration::from_millis(450));
+                    std::thread::sleep(Duration::from_millis(500));
                 }
+                // Let MediaTek hwtcon_wakelock / cmdq_wakelock and wifid release cleanly
+                std::thread::sleep(Duration::from_millis(650));
                 touch.drain_pending();
-                match fs::write("/sys/power/state", b"mem") {
-                    Ok(()) => {
-                        info!("Resumed from Linux mem suspend; waking Inkwell");
-                        std::thread::sleep(Duration::from_millis(80));
-                        touch.drain_pending();
-                        last_activity = Instant::now();
-                        let wake_state =
-                            on_event(Some(InputEvent::ToggleSleepCover), &mut buffer, &mut hw);
-                        if !wake_state.sleeping && hw.is_sleeping() {
-                            hw.wake();
-                        }
-                        if wake_state.quit {
-                            break;
-                        }
-                        partial_flushes = 0;
-                        gl_turn_count = 0;
-                        let wake_full_rect = Rect::full(buffer.width, buffer.height);
-                        display.flush_rect(
-                            &buffer,
-                            wake_state.dark_mode,
-                            wake_full_rect,
-                            RefreshMode::FullGc16,
-                        );
-                        frame_state = wake_state;
+
+                let mut suspend_attempts = 0u32;
+                loop {
+                    if touch.poll_power_wake(0) {
+                        info!("Power/lid wake detected before suspend; waking Inkwell");
+                        break;
                     }
-                    Err(err) => {
-                        debug!(
-                            "Kernel mem suspend deferred ({err}); staying in touch-locked sleep cover"
-                        );
+                    let pre_wake_irqs = read_user_wake_irq_count();
+                    match fs::write("/sys/power/state", b"mem") {
+                        Ok(()) => {
+                            suspend_attempts = 0;
+                            let evdev_woke = touch.poll_power_wake(160);
+                            let post_wake_irqs = read_user_wake_irq_count();
+                            let irq_woke = match (pre_wake_irqs, post_wake_irqs) {
+                                (Some(before), Some(after)) => after > before,
+                                _ => true, // Fallback if /proc/interrupts unavailable
+                            };
+                            if evdev_woke || irq_woke {
+                                info!(
+                                    "Resumed from Linux mem suspend via user wake (evdev={}, irq={}); waking Inkwell",
+                                    evdev_woke, irq_woke
+                                );
+                                break;
+                            }
+                            info!("Spurious kernel wakeup during sleep (RTC/battery/non-user IRQ); re-entering mem suspend");
+                            touch.drain_pending();
+                            std::thread::sleep(Duration::from_millis(250));
+                        }
+                        Err(err) => {
+                            suspend_attempts = suspend_attempts.saturating_add(1);
+                            if suspend_attempts == 1 || suspend_attempts % 10 == 0 {
+                                info!(
+                                    "Kernel mem suspend busy/deferred (attempt {}, err={}); retrying",
+                                    suspend_attempts, err
+                                );
+                            }
+                            if touch.poll_power_wake(500) {
+                                info!("Power/lid wake detected while waiting for suspend; waking Inkwell");
+                                break;
+                            }
+                        }
                     }
                 }
+
+                std::thread::sleep(Duration::from_millis(80));
+                touch.drain_pending();
+                if wifi_was_enabled {
+                    info!("Restoring WiFi after deep sleep wake");
+                    hw.set_wifi_enabled(true);
+                }
+                last_activity = Instant::now();
+                let wake_state =
+                    on_event(Some(InputEvent::ToggleSleepCover), &mut buffer, &mut hw);
+                if !wake_state.sleeping && hw.is_sleeping() {
+                    hw.wake();
+                }
+                if wake_state.quit {
+                    break;
+                }
+                partial_flushes = 0;
+                gl_turn_count = 0;
+                let wake_full_rect = Rect::full(buffer.width, buffer.height);
+                display.flush_rect(
+                    &buffer,
+                    wake_state.dark_mode,
+                    wake_full_rect,
+                    RefreshMode::FullGc16,
+                );
+                frame_state = wake_state;
             }
         }
 
@@ -2168,6 +2264,44 @@ mod linux_hal {
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
+    }
+
+    /// Sum hardware interrupt counters for real user-initiated wake sources
+    /// (power button push & magnetic Hall-effect cover) from `/proc/interrupts`.
+    fn read_user_wake_irq_count() -> Option<u64> {
+        let raw = fs::read_to_string("/proc/interrupts").ok()?;
+        let mut total = 0u64;
+        let mut matched_any = false;
+        for line in raw.lines() {
+            let lower = line.to_ascii_lowercase();
+            let is_user_wake = lower.contains("pwr-shortpush")
+                || lower.contains("pwr-midpush")
+                || lower.contains("pwr-longpush")
+                || lower.contains("pwrkey")
+                || lower.contains("gpio_keys")
+                || lower.contains("hall_sensor")
+                || lower.contains("hall");
+            if !is_user_wake {
+                continue;
+            }
+            if let Some((_, rest)) = line.split_once(':') {
+                let mut line_sum = 0u64;
+                let mut saw_num = false;
+                for tok in rest.split_whitespace() {
+                    if let Ok(n) = tok.parse::<u64>() {
+                        line_sum = line_sum.saturating_add(n);
+                        saw_num = true;
+                    } else if saw_num {
+                        break;
+                    }
+                }
+                if saw_num {
+                    matched_any = true;
+                    total = total.saturating_add(line_sum);
+                }
+            }
+        }
+        if matched_any { Some(total) } else { None }
     }
 
     fn query_device_name(fd: libc::c_int) -> String {
