@@ -3,7 +3,7 @@
 //! and centered Kindle-style Last-Read quick-resume cover.
 
 use crate::draw::{
-    clamp_rect, draw_battery_icon, draw_chevron_icon, draw_cover_image,
+    clamp_rect, draw_battery_icon, draw_cover_image,
     draw_hardcover_spine_crease, draw_hline, draw_refresh_icon, draw_search_icon, draw_star_icon,
     draw_stats_icon, draw_ui_text, draw_ui_text_bold, draw_ui_text_centered,
     draw_ui_text_centered_bold, draw_ui_text_right, fill_rect, fill_rounded_rect, measure_ui_text,
@@ -405,20 +405,7 @@ pub fn render_shelf(
     let count_str = format!("{} books", books.len());
     if !matches!(state.filter, ShelfFilter::All) {
         let (bx, by, bw, bh) = layout.back_btn;
-        let br = (bh as f32) * 0.5;
-        fill_rounded_rect(buf, bx as f32, by as f32, bw as f32, bh as f32, br, 238);
-        stroke_rounded_rect(buf, bx as f32, by as f32, bw as f32, bh as f32, br, 1.5, 192);
-        draw_chevron_icon(buf, (bx + 26) as f32, (by + bh / 2) as f32, 8.5, false, 22);
-        draw_ui_text_centered(
-            buf,
-            font,
-            "Library",
-            bx + bw / 2 + 10,
-            by + (bh - 22) / 2,
-            22.0,
-            20,
-            Some(bw - 38),
-        );
+        crate::theme::draw_nav_button(buf, (bx, by, bw, bh), "Library", false, true, font);
 
         let group_title = match &state.filter {
             ShelfFilter::Series(s) => s.as_str(),
@@ -438,7 +425,7 @@ pub fn render_shelf(
                 group_x,
                 by + (bh - 32) / 2,
                 32.0,
-                12,
+                crate::theme::INK,
                 Some(max_title_w),
             );
             let actual_title_w = measure_ui_text_bold(font, group_title, 32.0).min(max_title_w);
@@ -449,7 +436,7 @@ pub fn render_shelf(
                 group_x + actual_title_w + 14,
                 by + (bh - 20) / 2 + 3,
                 20.0,
-                118,
+                crate::theme::INK_MUTED,
                 None,
             );
         } else if avail_w > 40 {
@@ -460,13 +447,13 @@ pub fn render_shelf(
                 group_x,
                 by + (bh - 32) / 2,
                 32.0,
-                12,
+                crate::theme::INK,
                 Some(avail_w),
             );
         }
     } else {
         let title_y = 28;
-        draw_ui_text_bold(buf, font, "Library", MARGIN_X, title_y, 38.0, 12, None);
+        draw_ui_text_bold(buf, font, "Library", MARGIN_X, title_y, 38.0, crate::theme::INK, None);
         let title_w = measure_ui_text_bold(font, "Library", 38.0);
         let count_x = MARGIN_X + title_w + 18;
         let count_max_w = (status_left - 20 - count_x).max(0);
@@ -478,7 +465,7 @@ pub fn render_shelf(
                 count_x,
                 title_y + 13,
                 22.0,
-                118,
+                crate::theme::INK_MUTED,
                 Some(count_max_w),
             );
         }
@@ -492,7 +479,7 @@ pub fn render_shelf(
         bat_icon_h,
         bat_pct,
         state.is_charging,
-        64,
+        crate::theme::INK,
     );
     draw_ui_text_right(
         buf,
@@ -501,34 +488,29 @@ pub fn render_shelf(
         bat_icon_x - 8,
         sty + (sth - 19) / 2,
         19.0,
-        88,
+        crate::theme::INK,
         None,
     );
 
-    // Reading Stats architectural icon button
-    fill_rounded_rect(buf, stx as f32, sty as f32, stw as f32, sth as f32, 12.0, 242);
-    stroke_rounded_rect(buf, stx as f32, sty as f32, stw as f32, sth as f32, 12.0, 1.2, 196);
-    draw_stats_icon(buf, (stx + stw / 2) as f32, (sty + sth / 2) as f32, 13.0, 22);
+    // High-contrast E-Ink icon buttons: pure white + 2px solid black border
+    let stats_ink = crate::theme::draw_icon_button_frame(buf, (stx, sty, stw, sth), false);
+    draw_stats_icon(buf, (stx + stw / 2) as f32, (sty + sth / 2) as f32, 13.0, stats_ink);
 
-    // Refresh architectural icon button
     let (rx, ry, rw, rh) = layout.refresh_btn;
-    fill_rounded_rect(buf, rx as f32, ry as f32, rw as f32, rh as f32, 12.0, 242);
-    stroke_rounded_rect(buf, rx as f32, ry as f32, rw as f32, rh as f32, 12.0, 1.2, 196);
-    draw_refresh_icon(buf, (rx + rw / 2) as f32, (ry + rh / 2) as f32, 13.0, 22);
+    let ref_ink = crate::theme::draw_icon_button_frame(buf, (rx, ry, rw, rh), false);
+    draw_refresh_icon(buf, (rx + rw / 2) as f32, (ry + rh / 2) as f32, 13.0, ref_ink);
 
-    // Settings (Aa) architectural icon button
     let (sx, sy, sw, sh) = layout.settings_btn;
-    fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, 12.0, 242);
-    stroke_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, 12.0, 1.2, 196);
-    draw_ui_text_centered(buf, font, "Aa", sx + sw / 2, sy + (sh - 25) / 2, 25.0, 18, None);
+    let aa_ink = crate::theme::draw_icon_button_frame(buf, (sx, sy, sw, sh), false);
+    draw_ui_text_centered_bold(buf, font, "Aa", sx + sw / 2, sy + (sh - 25) / 2, 25.0, aa_ink, None);
 
-    // --- Architectural Search & Editorial Filter Row ---
+    // --- Crisp E-Ink Search Input & Filter Row ---
     let (qbx, qby, qbw, qbh) = layout.search_btn;
-    let field_r = 10.0;
+    let field_r = crate::theme::RADIUS_BTN;
     if state.search_query.is_empty() {
-        fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, 242);
-        stroke_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, 1.2, 196);
-        draw_search_icon(buf, (qbx + 26) as f32, (qby + qbh / 2) as f32, 9.5, 96);
+        fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, crate::theme::BG);
+        stroke_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, crate::theme::BORDER_W, crate::theme::BORDER);
+        draw_search_icon(buf, (qbx + 26) as f32, (qby + qbh / 2) as f32, 9.5, crate::theme::INK);
         draw_ui_text(
             buf,
             font,
@@ -536,12 +518,12 @@ pub fn render_shelf(
             qbx + 48,
             qby + (qbh - 22) / 2,
             22.0,
-            106,
+            crate::theme::INK_MUTED,
             Some(qbw - 62),
         );
     } else {
-        fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, 18);
-        draw_search_icon(buf, (qbx + 26) as f32, (qby + qbh / 2) as f32, 9.5, 255);
+        fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, crate::theme::INK);
+        draw_search_icon(buf, (qbx + 26) as f32, (qby + qbh / 2) as f32, 9.5, crate::theme::BG);
         let max_q_w = (layout.search_clear_btn.0 - qbx - 54).max(60);
         draw_ui_text(
             buf,
@@ -550,11 +532,11 @@ pub fn render_shelf(
             qbx + 48,
             qby + (qbh - 22) / 2,
             22.0,
-            255,
+            crate::theme::BG,
             Some(max_q_w),
         );
         let (cx, cy, cw, ch) = layout.search_clear_btn;
-        draw_ui_text_centered(buf, font, "×", cx + cw / 2, cy + (ch - 26) / 2, 26.0, 230, None);
+        draw_ui_text_centered_bold(buf, font, "×", cx + cw / 2, cy + (ch - 26) / 2, 26.0, crate::theme::BG, None);
     }
 
     // Editorial underlined tab filters (Reading, Authors, Series)
@@ -582,8 +564,8 @@ pub fn render_shelf(
     let sort_label = format!("Sort: {}", state.sort.label());
     draw_filter_pill(buf, (sox, soy, sow, soh), &sort_label, false, font);
 
-    // Crisp editorial divider below top chrome
-    draw_hline(buf, MARGIN_X, TOP_CHROME_H - 2, w - 2 * MARGIN_X, 1, 214);
+    // Crisp 2px solid black rule below top chrome
+    draw_hline(buf, MARGIN_X, TOP_CHROME_H - 2, w - 2 * MARGIN_X, 2, crate::theme::BORDER);
 
     // --- Empty state ---
     if books.is_empty() {
@@ -829,16 +811,13 @@ pub fn render_shelf(
                 let (cx, cy, meta_x, meta_w) =
                     (slot_x + (slot_w - cw) / 2, slot_y, slot_x, slot_w);
 
-                // Series Stack: 2 layered offset book-edge cards peeking out behind the top-right
+                // Series Stack: 2 crisp pure-white offset book-edge cards with 1px black borders
                 if is_stack {
-                    fill_rect(buf, cx + 10, cy - 8, cw, ch, 238);
-                    stroke_rect(buf, cx + 10, cy - 8, cw, ch, 1, 165);
-                    fill_rect(buf, cx + 5, cy - 4, cw, ch, 246);
-                    stroke_rect(buf, cx + 5, cy - 4, cw, ch, 1, 150);
+                    fill_rect(buf, cx + 10, cy - 8, cw, ch, crate::theme::BG);
+                    stroke_rect(buf, cx + 10, cy - 8, cw, ch, 1, crate::theme::BORDER);
+                    fill_rect(buf, cx + 5, cy - 4, cw, ch, crate::theme::BG);
+                    stroke_rect(buf, cx + 5, cy - 4, cw, ch, 1, crate::theme::BORDER);
                 }
-
-                // Soft paper elevation shadow (bottom-right offset)
-                fill_rounded_rect(buf, (cx + 5) as f32, (cy + 6) as f32, cw as f32, ch as f32, 4.0, 224);
 
                 let drew_cover = book
                     .cover_bytes
@@ -847,11 +826,11 @@ pub fn render_shelf(
                     .unwrap_or(false);
 
                 if !drew_cover {
-                    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 4.0, 245);
+                    fill_rect(buf, cx, cy, cw, ch, crate::theme::BG);
                     let lines = wrap_ui_text(font, card_title, title_sz, cw - 32, 4);
                     let mut ty = cy + ch / 2 - ((lines.len() as i32) * (title_lh + 2)) / 2 - 8;
                     for line in &lines {
-                        draw_ui_text_centered_bold(buf, font, line, cx + cw / 2, ty, title_sz, 20, Some(cw - 28));
+                        draw_ui_text_centered_bold(buf, font, line, cx + cw / 2, ty, title_sz, crate::theme::INK, Some(cw - 28));
                         ty += title_lh + 2;
                     }
                     draw_ui_text_centered(
@@ -861,16 +840,16 @@ pub fn render_shelf(
                         cx + cw / 2,
                         ty + 10,
                         author_sz,
-                        95,
+                        crate::theme::INK_MUTED,
                         Some(cw - 28),
                     );
                 }
 
-                // Physical hardcover spine hinge crease + crisp hairline border
+                // Physical hardcover spine hinge crease + crisp 2px solid black cover frame
                 draw_hardcover_spine_crease(buf, cx, cy, cw, ch);
-                stroke_rect(buf, cx, cy, cw, ch, 1, 175);
+                stroke_rect(buf, cx, cy, cw, ch, 2, crate::theme::BORDER);
 
-                // Series Stack bottom-right architectural badge ("N books") so top cover art stays unobstructed
+                // Series Stack bottom-right solid black badge ("N books")
                 if is_stack {
                     let badge_text = format!("{} books", book.stack_count);
                     let badge_tw = measure_ui_text(font, &badge_text, 14.0);
@@ -878,15 +857,14 @@ pub fn render_shelf(
                     let badge_h = 24;
                     let badge_x = cx + cw - badge_w - 8;
                     let badge_y = cy + ch - badge_h - 8;
-                    let badge_r = 6.0;
                     fill_rounded_rect(
                         buf,
                         badge_x as f32,
                         badge_y as f32,
                         badge_w as f32,
                         badge_h as f32,
-                        badge_r,
-                        20,
+                        crate::theme::RADIUS_BADGE,
+                        crate::theme::INK,
                     );
                     stroke_rounded_rect(
                         buf,
@@ -894,18 +872,18 @@ pub fn render_shelf(
                         badge_y as f32,
                         badge_w as f32,
                         badge_h as f32,
-                        badge_r,
+                        crate::theme::RADIUS_BADGE,
                         1.5,
-                        255,
+                        crate::theme::BG,
                     );
-                    draw_ui_text_centered(
+                    draw_ui_text_centered_bold(
                         buf,
                         font,
                         &badge_text,
                         badge_x + badge_w / 2,
                         badge_y + (badge_h - 14) / 2,
                         14.0,
-                        255,
+                        crate::theme::BG,
                         Some(badge_w - 8),
                     );
                 }
@@ -999,15 +977,7 @@ fn draw_filter_tab(
     active: bool,
     font: Option<&UiFont>,
 ) {
-    let (x, y, w, h) = rect;
-    let ty = y + (h - 22) / 2;
-    if active {
-        draw_ui_text_centered_bold(buf, font, label, x + w / 2, ty, 22.0, 16, Some(w - 12));
-        let tw = crate::draw::measure_ui_text_bold(font, label, 22.0).min(w - 16);
-        fill_rect(buf, x + (w - tw) / 2, y + h - 4, tw, 3, 18);
-    } else {
-        draw_ui_text_centered(buf, font, label, x + w / 2, ty, 22.0, 76, Some(w - 12));
-    }
+    crate::theme::draw_tab(buf, rect, label, 22.0, active, font);
 }
 
 fn draw_filter_pill(
@@ -1017,34 +987,7 @@ fn draw_filter_pill(
     active: bool,
     font: Option<&UiFont>,
 ) {
-    let (x, y, w, h) = rect;
-    let r = 10.0;
-    if active {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 18);
-        draw_ui_text_centered(
-            buf,
-            font,
-            label,
-            x + w / 2,
-            y + (h - 21) / 2,
-            21.0,
-            255,
-            Some(w - 20),
-        );
-    } else {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 242);
-        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.2, 196);
-        draw_ui_text_centered(
-            buf,
-            font,
-            label,
-            x + w / 2,
-            y + (h - 21) / 2,
-            21.0,
-            28,
-            Some(w - 20),
-        );
-    }
+    crate::theme::draw_button(buf, rect, label, 21.0, active, true, font);
 }
 
 fn render_footer(
@@ -1059,66 +1002,34 @@ fn render_footer(
     let h = buf.height as i32;
     let footer_top = h - FOOTER_H;
 
-    // Clean white dock + inset editorial hairline
-    draw_hline(buf, MARGIN_X, footer_top, w - 2 * MARGIN_X, 1, 218);
+    // Clean white dock + crisp 2px solid black rule
+    draw_hline(buf, MARGIN_X, footer_top, w - 2 * MARGIN_X, 2, crate::theme::BORDER);
 
-    // Architectural [ ‹ Prev ] button
     let (px, py, pw, ph) = layout.prev_btn;
-    let r = 10.0;
-    let has_prev = page > 0;
-    fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, if has_prev { 242 } else { 250 });
-    stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, 1.2, if has_prev { 190 } else { 232 });
-    let prev_ink = if has_prev { 22 } else { 176 };
-    draw_chevron_icon(buf, (px + 34) as f32, (py + ph / 2) as f32, 9.0, false, prev_ink);
-    draw_ui_text_centered(buf, font, "Prev", px + pw / 2 + 10, py + (ph - 22) / 2, 22.0, prev_ink, None);
+    crate::theme::draw_nav_button(buf, layout.prev_btn, "Prev", false, page > 0, font);
 
-    // Page indicator between Prev pill and Last-Read cover
-    let page_str = format!("{} / {}", page + 1, total_pages);
+    // Page indicator between Prev button and Last-Read cover
+    let page_str = format!("Page {} of {}", page + 1, total_pages);
     let page_cx = (px + pw + layout.last_read_btn.0) / 2;
-    draw_ui_text_centered(buf, font, &page_str, page_cx, py + (ph - 22) / 2, 22.0, 96, None);
+    draw_ui_text_centered_bold(buf, font, &page_str, page_cx, py + (ph - 21) / 2, 21.0, crate::theme::INK, None);
 
-    // Architectural [ Next › ] button
-    let (nx, ny, nw, nh) = layout.next_btn;
-    let has_next = page + 1 < total_pages;
-    fill_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, if has_next { 242 } else { 250 });
-    stroke_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, 1.2, if has_next { 190 } else { 232 });
-    let next_ink = if has_next { 22 } else { 176 };
-    draw_ui_text_centered(buf, font, "Next", nx + nw / 2 - 10, ny + (nh - 22) / 2, 22.0, next_ink, None);
-    draw_chevron_icon(buf, (nx + nw - 34) as f32, (ny + nh / 2) as f32, 9.0, true, next_ink);
+    crate::theme::draw_nav_button(buf, layout.next_btn, "Next", true, page + 1 < total_pages, font);
 
-    // Elevated Last-Read Book Cover centered on the bottom dock (Kindle quick-resume)
+    // Last-Read Book Cover centered on the bottom dock (crisp white halo + 2px black border, zero shadow)
     if let Some(book) = last_read {
         let (lx, ly, lw, lh) = layout.last_read_btn;
-        // White rounded halo + soft elevation shadow
-        fill_rounded_rect(
-            buf,
-            (lx - 8) as f32,
-            (ly - 8) as f32,
-            (lw + 16) as f32,
-            (lh + 16) as f32,
-            10.0,
-            255,
-        );
-        fill_rounded_rect(
-            buf,
-            (lx + 4) as f32,
-            (ly + 5) as f32,
-            lw as f32,
-            lh as f32,
-            4.0,
-            215,
-        );
+        fill_rect(buf, lx - 6, ly - 6, lw + 12, lh + 12, crate::theme::BG);
         let drew = book
             .cover_bytes
             .as_deref()
             .map(|b| draw_cover_image(buf, b, lx, ly, lw, lh))
             .unwrap_or(false);
         if !drew {
-            fill_rounded_rect(buf, lx as f32, ly as f32, lw as f32, lh as f32, 4.0, 24);
-            draw_ui_text_centered(buf, font, "Read", lx + lw / 2, ly + lh / 2 - 11, 20.0, 255, None);
+            fill_rect(buf, lx, ly, lw, lh, crate::theme::INK);
+            draw_ui_text_centered_bold(buf, font, "Read", lx + lw / 2, ly + lh / 2 - 11, 20.0, crate::theme::BG, None);
         }
         draw_hardcover_spine_crease(buf, lx, ly, lw, lh);
-        stroke_rounded_rect(buf, lx as f32, ly as f32, lw as f32, lh as f32, 4.0, 2.0, 36);
+        stroke_rect(buf, lx, ly, lw, lh, 2, crate::theme::BORDER);
     }
 }
 

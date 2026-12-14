@@ -2,11 +2,10 @@
 
 use crate::draw::{
     clamp_rect, draw_battery_icon, draw_bookmark_icon, draw_chapter_ticked_slider,
-    draw_chevron_icon, draw_cover_image, draw_folded_dog_ear, draw_hardcover_spine_crease,
-    draw_hline, draw_moon_icon, draw_search_icon, draw_star_icon, draw_toc_icon, draw_ui_text,
-    draw_ui_text_bold, draw_ui_text_centered, draw_ui_text_centered_bold, draw_ui_text_right,
-    draw_vline, fill_rect, fill_rounded_rect, fill_top_rounded_rect, stroke_rect,
-    stroke_rounded_rect, stroke_top_rounded_rect, wrap_ui_text, UiFont,
+    draw_cover_image, draw_folded_dog_ear, draw_hardcover_spine_crease, draw_hline, draw_moon_icon,
+    draw_search_icon, draw_star_icon, draw_toc_icon, draw_ui_text, draw_ui_text_bold,
+    draw_ui_text_centered, draw_ui_text_centered_bold, draw_ui_text_right, draw_vline, fill_rect,
+    fill_rounded_rect, stroke_rect, stroke_rounded_rect, wrap_ui_text, UiFont,
 };
 use inkwell_core::{GrayBuffer, Rect};
 
@@ -387,29 +386,15 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
     }
 
     let w = buf.width as i32;
-    let h = buf.height as i32;
     let layout = compute_layout(buf.width, buf.height);
 
-    // --- Top bar: crisp white + subtle whisper bottom border ---
-    fill_rect(buf, 0, 0, w, TOP_BAR_H, 255);
-    draw_hline(buf, 0, TOP_BAR_H - 1, w, 1, 218);
+    // --- Top bar: pure white + crisp 2px solid black rule ---
+    fill_rect(buf, 0, 0, w, TOP_BAR_H, crate::theme::BG);
+    draw_hline(buf, 0, TOP_BAR_H - 2, w, 2, crate::theme::BORDER);
 
     // Left architectural button: ‹ Library
     let (bx, by, bw, bh) = layout.back_btn;
-    let btn_r = 12.0;
-    fill_rounded_rect(buf, bx as f32, by as f32, bw as f32, bh as f32, btn_r, 246);
-    stroke_rounded_rect(buf, bx as f32, by as f32, bw as f32, bh as f32, btn_r, 1.2, 204);
-    draw_chevron_icon(buf, (bx + 26) as f32, (by + bh / 2) as f32, 8.5, false, 22);
-    draw_ui_text_centered(
-        buf,
-        font,
-        "Library",
-        bx + bw / 2 + 10,
-        by + (bh - 22) / 2,
-        22.0,
-        20,
-        Some(bw - 40),
-    );
+    crate::theme::draw_nav_button(buf, layout.back_btn, "Library", false, true, font);
 
     // Center: single-line inline "Title · Author" when it fits, or tap-carousel toggling Title <-> Author
     let title_left = bx + bw + 16;
@@ -437,19 +422,13 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         }
     }
 
-    // Right 5 architectural rounded-square icon buttons: Search | Bookmark | TOC | Dark | Aa
+    // Right 5 crisp 2px black-bordered E-Ink icon buttons: Search | Bookmark | TOC | Dark | Aa
     let (sqx, sqy, sqw, sqh) = layout.search_btn;
-    fill_rounded_rect(buf, sqx as f32, sqy as f32, sqw as f32, sqh as f32, btn_r, 246);
-    stroke_rounded_rect(buf, sqx as f32, sqy as f32, sqw as f32, sqh as f32, btn_r, 1.2, 204);
-    draw_search_icon(buf, (sqx + sqw / 2) as f32, (sqy + sqh / 2) as f32, 9.5, 22);
+    let sq_ink = crate::theme::draw_icon_button_frame(buf, layout.search_btn, false);
+    draw_search_icon(buf, (sqx + sqw / 2) as f32, (sqy + sqh / 2) as f32, 9.5, sq_ink);
 
     let (bmx, bmy, bmw, bmh) = layout.bookmark_btn;
-    let bm_bg = if state.is_bookmarked { 18u8 } else { 246u8 };
-    let bm_fg = if state.is_bookmarked { 255u8 } else { 22u8 };
-    fill_rounded_rect(buf, bmx as f32, bmy as f32, bmw as f32, bmh as f32, btn_r, bm_bg);
-    if !state.is_bookmarked {
-        stroke_rounded_rect(buf, bmx as f32, bmy as f32, bmw as f32, bmh as f32, btn_r, 1.2, 204);
-    }
+    let bm_fg = crate::theme::draw_icon_button_frame(buf, layout.bookmark_btn, state.is_bookmarked);
     draw_bookmark_icon(
         buf,
         (bmx + bmw / 2) as f32,
@@ -461,39 +440,20 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
     );
 
     let (tx, ty, tw, th) = layout.toc_btn;
-    fill_rounded_rect(buf, tx as f32, ty as f32, tw as f32, th as f32, btn_r, 246);
-    stroke_rounded_rect(buf, tx as f32, ty as f32, tw as f32, th as f32, btn_r, 1.2, 204);
-    draw_toc_icon(buf, (tx + tw / 2) as f32, (ty + th / 2) as f32, 12.0, 22);
+    let toc_ink = crate::theme::draw_icon_button_frame(buf, layout.toc_btn, false);
+    draw_toc_icon(buf, (tx + tw / 2) as f32, (ty + th / 2) as f32, 12.0, toc_ink);
 
     let (dx, dy, dw, dh) = layout.dark_btn;
-    let dark_bg = if state.dark_mode { 18u8 } else { 246u8 };
-    let dark_fg = if state.dark_mode { 255u8 } else { 22u8 };
-    fill_rounded_rect(buf, dx as f32, dy as f32, dw as f32, dh as f32, btn_r, dark_bg);
-    if !state.dark_mode {
-        stroke_rounded_rect(buf, dx as f32, dy as f32, dw as f32, dh as f32, btn_r, 1.2, 204);
-    }
+    let dark_bg = if state.dark_mode { crate::theme::INK } else { crate::theme::BG };
+    let dark_fg = crate::theme::draw_icon_button_frame(buf, layout.dark_btn, state.dark_mode);
     draw_moon_icon(buf, (dx + dw / 2) as f32, (dy + dh / 2) as f32, 11.5, dark_bg, dark_fg);
 
     let (ax, ay, aw, ah) = layout.aa_btn;
-    fill_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, btn_r, 246);
-    stroke_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, btn_r, 1.2, 204);
-    draw_ui_text_centered_bold(buf, font, "Aa", ax + aw / 2, ay + (ah - 23) / 2, 23.0, 20, None);
+    let aa_ink = crate::theme::draw_icon_button_frame(buf, layout.aa_btn, false);
+    draw_ui_text_centered_bold(buf, font, "Aa", ax + aw / 2, ay + (ah - 23) / 2, 23.0, aa_ink, None);
 
-    // --- Bottom floating top-rounded editorial scrubber sheet ---
-    let sheet_h = (h - layout.bottom_top).max(BOTTOM_HUD_H);
-    fill_top_rounded_rect(buf, 0.0, layout.bottom_top as f32, w as f32, sheet_h as f32, 24.0, 255);
-    stroke_top_rounded_rect(buf, 0.0, layout.bottom_top as f32, w as f32, sheet_h as f32, 24.0, 1.5, 184);
-
-    // Subtle centered grab bar
-    fill_rounded_rect(
-        buf,
-        ((w - 64) / 2) as f32,
-        (layout.bottom_top + 11) as f32,
-        64.0,
-        5.0,
-        2.5,
-        210,
-    );
+    // --- Bottom E-Ink scrubber bar: pure white + crisp 2px solid black top rule ---
+    crate::theme::draw_sheet_frame(buf, layout.bottom_top);
 
     let pages = state.pages_in_chapter.max(1);
     let page_num = (state.page_in_chapter + 1).min(pages);
@@ -560,26 +520,12 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         &state.chapter_tick_fracs,
     );
 
-    // --- Floating "Thumb-Hold" Jump-Back Chip & Scrubber Preview Chip ---
+    // --- Floating "Thumb-Hold" Jump-Back Chip & Scrubber Preview Chip (zero drop shadows!) ---
     let jb_rect = jump_back_pill_rect(buf.width, buf.height, state);
     if let Some((jx, jy, jw, jh)) = jb_rect {
         if let Some(label) = non_empty_trimmed(&state.jump_back_label) {
-            let r = 10.0;
-            fill_rounded_rect(buf, (jx + 2) as f32, (jy + 3) as f32, jw as f32, jh as f32, r, 224);
-            fill_rounded_rect(buf, jx as f32, jy as f32, jw as f32, jh as f32, r, 255);
-            stroke_rounded_rect(buf, jx as f32, jy as f32, jw as f32, jh as f32, r, 1.5, 48);
-            draw_chevron_icon(buf, (jx + 22) as f32, (jy + jh / 2) as f32, 7.5, false, 20);
             let text = format!("Back to {label}");
-            draw_ui_text_centered(
-                buf,
-                font,
-                &text,
-                jx + jw / 2 + 8,
-                jy + (jh - 20) / 2,
-                20.0,
-                20,
-                Some(jw - 48),
-            );
+            crate::theme::draw_nav_button(buf, (jx, jy, jw, jh), &text, false, true, font);
         }
     }
 
@@ -587,19 +533,7 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         scrubber_preview_pill_rect(buf.width, buf.height, state, jb_rect, font)
     {
         if let Some(preview) = non_empty_trimmed(&state.scrubber_preview) {
-            let r = 10.0;
-            fill_rounded_rect(buf, (sx + 2) as f32, (sy + 3) as f32, sw as f32, sh as f32, r, 218);
-            fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, r, 18);
-            draw_ui_text_centered(
-                buf,
-                font,
-                preview,
-                sx + sw / 2,
-                sy + (sh - 20) / 2,
-                20.0,
-                255,
-                Some(sw - 28),
-            );
+            crate::theme::draw_button(buf, (sx, sy, sw, sh), preview, 20.0, true, true, font);
         }
     }
 }
@@ -611,17 +545,7 @@ fn draw_hud_pill(
     active: bool,
     font: Option<&UiFont>,
 ) {
-    let (x, y, w, h) = rect;
-    let r = 10.0;
-    let ty = y + (h - 22) / 2;
-    if active {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 18);
-        draw_ui_text_centered(buf, font, label, x + w / 2, ty, 22.0, 255, Some(w - 16));
-    } else {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 246);
-        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.2, 204);
-        draw_ui_text_centered(buf, font, label, x + w / 2, ty, 22.0, 20, Some(w - 16));
-    }
+    crate::theme::draw_button(buf, rect, label, 22.0, active, true, font);
 }
 
 fn draw_hud_nav_btn(
@@ -631,18 +555,7 @@ fn draw_hud_nav_btn(
     chevron_right: bool,
     font: Option<&UiFont>,
 ) {
-    let (x, y, w, h) = rect;
-    let r = 10.0;
-    let ty = y + (h - 21) / 2;
-    fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 246);
-    stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.2, 204);
-    if chevron_right {
-        draw_ui_text_centered(buf, font, label, x + w / 2 - 10, ty, 21.0, 20, Some(w - 34));
-        draw_chevron_icon(buf, (x + w - 22) as f32, (y + h / 2) as f32, 7.5, true, 22);
-    } else {
-        draw_chevron_icon(buf, (x + 22) as f32, (y + h / 2) as f32, 7.5, false, 22);
-        draw_ui_text_centered(buf, font, label, x + w / 2 + 10, ty, 21.0, 20, Some(w - 34));
-    }
+    crate::theme::draw_nav_button(buf, rect, label, chevron_right, true, font);
 }
 
 fn hit_test_with_rect(
@@ -1687,10 +1600,10 @@ mod tests {
 
         let mut buf_preview = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
         render_reader_hud(&mut buf_preview, &preview_only, None);
-        // Dark chip interior (fill = 18) in top padding, white text (255) across center row
+        // Dark chip interior (fill = 0 pure black) in top padding, white text (255) across center row
         let pad_px = buf_preview.pixels
             [((sp_solo.1 + 4) as u32 * DEFAULT_WIDTH + (sp_solo.0 + sp_solo.2 / 2) as u32) as usize];
-        assert_eq!(pad_px, 18);
+        assert_eq!(pad_px, 0);
         let has_white_preview_text = (sp_solo.1 + 12..sp_solo.1 + 32).any(|y| {
             (sp_solo.0 + 16..sp_solo.0 + sp_solo.2 - 16)
                 .any(|x| buf_preview.pixels[(y as u32 * DEFAULT_WIDTH + x as u32) as usize] == 255)

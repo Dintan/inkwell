@@ -1,16 +1,14 @@
 //! Modern Paper E-Ink paginated Author / Series filter picker sheet with built-in search bar.
 
 use crate::draw::{
-    clamp_rect, draw_bauhaus_close_icon, draw_chevron_icon, draw_hline, draw_search_icon,
-    draw_ui_text, draw_ui_text_bold, draw_ui_text_centered, draw_ui_text_right, fill_rounded_rect,
-    fill_top_rounded_rect, stroke_rounded_rect, stroke_top_rounded_rect, UiFont,
+    clamp_rect, draw_hline, draw_search_icon, draw_ui_text, draw_ui_text_bold,
+    draw_ui_text_centered, draw_ui_text_right, fill_rounded_rect, stroke_rounded_rect, UiFont,
 };
 use inkwell_core::{GrayBuffer, Rect};
 
 pub const FILTER_ROWS_PER_PAGE: usize = 8;
 
 const MARGIN_X: i32 = 40;
-const SHEET_RADIUS: f32 = 24.0;
 const HEADER_H: i32 = 104;
 const SEARCH_ROW_H: i32 = 74;
 const FOOTER_H: i32 = 100;
@@ -112,20 +110,7 @@ pub fn render_filter_sheet(
     let h = buf.height as i32;
     let l = compute_layout(buf.width, buf.height);
 
-    fill_top_rounded_rect(buf, 0.0, l.sheet_top as f32, w as f32, (h - l.sheet_top) as f32, SHEET_RADIUS, 255);
-    stroke_top_rounded_rect(buf, 0.0, l.sheet_top as f32, w as f32, (h - l.sheet_top) as f32, SHEET_RADIUS, 1.5, 184);
-
-    // Subtle grab bar
-    let handle_w = 64;
-    fill_rounded_rect(
-        buf,
-        ((w - handle_w) / 2) as f32,
-        (l.sheet_top + 12) as f32,
-        handle_w as f32,
-        5.0,
-        2.5,
-        210,
-    );
+    crate::theme::draw_sheet_frame(buf, l.sheet_top);
 
     // Title
     let title = match kind {
@@ -139,35 +124,21 @@ pub fn render_filter_sheet(
         MARGIN_X,
         l.sheet_top + 46,
         30.0,
-        14,
+        crate::theme::INK,
         Some(l.all_btn.0 - MARGIN_X - 16),
     );
 
-    // All Books architectural button
-    let (ax, ay, aw, ah) = l.all_btn;
-    let ar = 10.0;
-    if active_value.is_none() {
-        fill_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, ar, 18);
-        draw_ui_text_centered(buf, font, "All Books", ax + aw / 2, ay + (ah - 22) / 2, 22.0, 255, None);
-    } else {
-        fill_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, ar, 246);
-        stroke_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, ar, 1.2, 204);
-        draw_ui_text_centered(buf, font, "All Books", ax + aw / 2, ay + (ah - 22) / 2, 22.0, 24, None);
-    }
+    // All Books button + Close button
+    crate::theme::draw_button(buf, l.all_btn, "All Books", 22.0, active_value.is_none(), true, font);
+    crate::theme::draw_close_button(buf, l.close_btn);
 
-    // Rounded-square × close button
-    let (cx, cy, cw, ch) = l.close_btn;
-    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 12.0, 246);
-    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 12.0, 1.2, 204);
-    draw_bauhaus_close_icon(buf, (cx + cw / 2) as f32, (cy + ch / 2) as f32, 10.5, 2.4, 28);
-
-    // Recessed architectural search bar
+    // Crisp 2px black-bordered search input
     let (sx, sy, sw, sh) = l.search_btn;
-    let sr = 10.0;
+    let sr = crate::theme::RADIUS_BTN;
     if search_query.is_empty() {
-        fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, 246);
-        stroke_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, 1.2, 206);
-        draw_search_icon(buf, (sx + 26) as f32, (sy + sh / 2) as f32, 9.5, 95);
+        fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, crate::theme::BG);
+        stroke_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, crate::theme::BORDER_W, crate::theme::BORDER);
+        draw_search_icon(buf, (sx + 26) as f32, (sy + sh / 2) as f32, 9.5, crate::theme::INK);
         let placeholder = match kind {
             FilterKind::Author => "Search authors...",
             FilterKind::Series => "Search series...",
@@ -179,12 +150,12 @@ pub fn render_filter_sheet(
             sx + 50,
             sy + (sh - 22) / 2,
             22.0,
-            110,
+            crate::theme::INK_MUTED,
             Some(sw - 70),
         );
     } else {
-        fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, 18);
-        draw_search_icon(buf, (sx + 26) as f32, (sy + sh / 2) as f32, 9.5, 255);
+        fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, crate::theme::INK);
+        draw_search_icon(buf, (sx + 26) as f32, (sy + sh / 2) as f32, 9.5, crate::theme::BG);
         draw_ui_text(
             buf,
             font,
@@ -192,14 +163,14 @@ pub fn render_filter_sheet(
             sx + 50,
             sy + (sh - 22) / 2,
             22.0,
-            255,
+            crate::theme::BG,
             Some(sw - 120),
         );
         let (clx, cly, clw, clh) = l.search_clear_btn;
-        draw_ui_text_centered(buf, font, "×", clx + clw / 2, cly + (clh - 26) / 2, 26.0, 230, None);
+        draw_ui_text_centered(buf, font, "×", clx + clw / 2, cly + (clh - 26) / 2, 26.0, crate::theme::BG, None);
     }
 
-    draw_hline(buf, MARGIN_X, l.list_top - 4, w - 2 * MARGIN_X, 1, 228);
+    draw_hline(buf, MARGIN_X, l.list_top - 4, w - 2 * MARGIN_X, 2, crate::theme::BORDER);
 
     // Rows
     let total_pages = options.len().div_ceil(FILTER_ROWS_PER_PAGE).max(1);
@@ -208,7 +179,7 @@ pub fn render_filter_sheet(
     let end = (start + FILTER_ROWS_PER_PAGE).min(options.len());
 
     if options.is_empty() {
-        draw_ui_text_centered(buf, font, "No matching items", w / 2, l.list_top + 140, 26.0, 105, None);
+        draw_ui_text_centered(buf, font, "No matching items", w / 2, l.list_top + 140, 26.0, crate::theme::INK_MUTED, None);
     } else {
         for (slot, opt) in options[start..end].iter().enumerate() {
             let ry = l.list_top + (slot as i32) * l.row_h;
@@ -217,56 +188,45 @@ pub fn render_filter_sheet(
                 .unwrap_or(false);
 
             if selected {
-                fill_rounded_rect(
+                crate::theme::draw_active_row_frame(
                     buf,
-                    (MARGIN_X - 12) as f32,
-                    (ry + 6) as f32,
-                    (w - 2 * MARGIN_X + 24) as f32,
-                    (l.row_h - 12) as f32,
-                    10.0,
-                    240,
-                );
-                fill_rounded_rect(
-                    buf,
-                    (MARGIN_X - 12) as f32,
-                    (ry + 16) as f32,
-                    4.0,
-                    (l.row_h - 32).max(16) as f32,
-                    2.0,
-                    18,
+                    MARGIN_X - 12,
+                    ry + 6,
+                    w - 2 * MARGIN_X + 24,
+                    (l.row_h - 12).max(24),
                 );
             }
 
-            let fg = if selected { 14u8 } else { 22u8 };
-            let count_fg = if selected { 36u8 } else { 108u8 };
             let ty = ry + (l.row_h - 25) / 2;
             let max_label_w = w - 2 * MARGIN_X - 100;
             if selected {
-                draw_ui_text_bold(buf, font, &opt.label, MARGIN_X + 6, ty, 25.0, fg, Some(max_label_w));
+                draw_ui_text_bold(buf, font, &opt.label, MARGIN_X + 6, ty, 25.0, crate::theme::INK, Some(max_label_w));
             } else {
-                draw_ui_text(buf, font, &opt.label, MARGIN_X + 6, ty, 25.0, fg, Some(max_label_w));
+                draw_ui_text(buf, font, &opt.label, MARGIN_X + 6, ty, 25.0, crate::theme::INK, Some(max_label_w));
             }
-            draw_ui_text_right(buf, font, &format!("{}", opt.count), w - MARGIN_X - 4, ty + 2, 22.0, count_fg, None);
+            draw_ui_text_right(
+                buf,
+                font,
+                &format!("{}", opt.count),
+                w - MARGIN_X - 4,
+                ty + 2,
+                22.0,
+                if selected { crate::theme::INK } else { crate::theme::INK_MUTED },
+                None,
+            );
 
             if !selected {
-                draw_hline(buf, MARGIN_X, ry + l.row_h - 1, w - 2 * MARGIN_X, 1, 236);
+                draw_hline(buf, MARGIN_X, ry + l.row_h - 1, w - 2 * MARGIN_X, 1, crate::theme::RULE_SUBTLE);
             }
         }
     }
 
-    // Footer architectural navigation
+    // Footer navigation
     let footer_top = h - FOOTER_H;
-    draw_hline(buf, MARGIN_X, footer_top, w - 2 * MARGIN_X, 1, 228);
+    draw_hline(buf, MARGIN_X, footer_top, w - 2 * MARGIN_X, 2, crate::theme::BORDER);
 
-    let (px, py, pw, ph) = l.prev_btn;
-    let r = 10.0;
-    let has_prev = page > 0;
-    fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, if has_prev { 246 } else { 252 });
-    stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, 1.2, if has_prev { 204 } else { 232 });
-    let prev_ink = if has_prev { 22 } else { 184 };
-    draw_chevron_icon(buf, (px + 30) as f32, (py + ph / 2) as f32, 8.5, false, prev_ink);
-    draw_ui_text_centered(buf, font, "Prev", px + pw / 2 + 10, py + (ph - 22) / 2, 22.0, prev_ink, None);
-
+    let (_, py, _, ph) = l.prev_btn;
+    crate::theme::draw_nav_button(buf, l.prev_btn, "Prev", false, page > 0, font);
     draw_ui_text_centered(
         buf,
         font,
@@ -274,17 +234,10 @@ pub fn render_filter_sheet(
         w / 2,
         py + (ph - 21) / 2,
         21.0,
-        96,
+        crate::theme::INK,
         None,
     );
-
-    let (nx, ny, nw, nh) = l.next_btn;
-    let has_next = page + 1 < total_pages;
-    fill_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, if has_next { 246 } else { 252 });
-    stroke_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, 1.2, if has_next { 204 } else { 232 });
-    let next_ink = if has_next { 22 } else { 184 };
-    draw_ui_text_centered(buf, font, "Next", nx + nw / 2 - 10, ny + (nh - 22) / 2, 22.0, next_ink, None);
-    draw_chevron_icon(buf, (nx + nw - 30) as f32, (ny + nh / 2) as f32, 8.5, true, next_ink);
+    crate::theme::draw_nav_button(buf, l.next_btn, "Next", true, page + 1 < total_pages, font);
 }
 
 fn hit_test_with_rect(

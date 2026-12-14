@@ -1,13 +1,11 @@
 //! Modern Paper / Printed Ledger Reading Journal & Stats modal sheet.
 
 use crate::draw::{
-    clamp_rect, draw_bauhaus_close_icon, draw_hline, draw_ui_text, draw_ui_text_bold,
-    draw_ui_text_centered, draw_ui_text_centered_bold, draw_ui_text_right, fill_rounded_rect,
-    fill_top_rounded_rect, stroke_rounded_rect, stroke_top_rounded_rect, UiFont,
+    clamp_rect, draw_hline, draw_ui_text, draw_ui_text_bold, draw_ui_text_centered,
+    draw_ui_text_centered_bold, draw_ui_text_right, fill_rounded_rect, fill_top_rounded_rect,
+    UiFont,
 };
 use inkwell_core::{GrayBuffer, Rect};
-
-const SHEET_RADIUS: f32 = 24.0;
 
 #[derive(Debug, Clone)]
 pub struct DayBar {
@@ -181,11 +179,9 @@ fn render_kpi_card(
     if w <= 0 || h <= 0 {
         return;
     }
-    let r = 12.0;
-    fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 250);
-    stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.2, 210);
+    crate::theme::draw_card_frame(buf, x, y, w, h);
     if kicker == "TODAY" {
-        fill_rounded_rect(buf, (x + 14) as f32, y as f32, (w - 28).max(16) as f32, 3.0, 1.5, 18);
+        crate::draw::fill_rect(buf, x + 2, y + 2, (w - 4).max(8), 4, crate::theme::INK);
     }
 
     let pad_x = if landscape { 20 } else { 18 };
@@ -242,41 +238,10 @@ pub fn render_stats_sheet(buf: &mut GrayBuffer, view: &ReadingStatsView, font: O
     let l = compute_layout(buf.width, buf.height);
     let content_w = (w - 2 * l.margin_x).max(0);
 
-    // Top-rounded white sheet container
-    let sheet_h = (h - l.sheet_top).max(0);
-    fill_top_rounded_rect(
-        buf,
-        0.0,
-        l.sheet_top as f32,
-        w as f32,
-        sheet_h as f32,
-        SHEET_RADIUS,
-        255,
-    );
-    stroke_top_rounded_rect(
-        buf,
-        0.0,
-        l.sheet_top as f32,
-        w as f32,
-        sheet_h as f32,
-        SHEET_RADIUS,
-        1.5,
-        184,
-    );
+    // Pure-white E-Ink sheet with crisp 2px solid black top rule
+    crate::theme::draw_sheet_frame(buf, l.sheet_top);
 
-    // Subtle grab bar
-    let handle_w = 64;
-    fill_rounded_rect(
-        buf,
-        ((w - handle_w) / 2) as f32,
-        (l.sheet_top + 12) as f32,
-        handle_w as f32,
-        5.0,
-        2.5,
-        210,
-    );
-
-    // Header: bold "Reading Journal" title + rounded-square close button
+    // Header: bold "Reading Journal" title + crisp 2px black-bordered close button
     let title_size = if l.landscape { 30.0 } else { 32.0 };
     let title_y = l.sheet_top + if l.landscape { 36 } else { 44 };
     let title_max_w = (l.close_btn.0 - l.margin_x - 20).max(40);
@@ -287,24 +252,13 @@ pub fn render_stats_sheet(buf: &mut GrayBuffer, view: &ReadingStatsView, font: O
         l.margin_x,
         title_y,
         title_size,
-        14,
+        crate::theme::INK,
         Some(title_max_w),
     );
 
-    let (cx, cy, cw, ch) = l.close_btn;
-    let cr = 12.0;
-    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, cr, 246);
-    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, cr, 1.2, 204);
-    draw_bauhaus_close_icon(
-        buf,
-        (cx + cw / 2) as f32,
-        (cy + ch / 2) as f32,
-        if l.landscape { 9.5 } else { 10.5 },
-        2.4,
-        28,
-    );
+    crate::theme::draw_close_button(buf, l.close_btn);
 
-    draw_hline(buf, l.margin_x, l.header_line_y, content_w, 1, 228);
+    draw_hline(buf, l.margin_x, l.header_line_y, content_w, 2, crate::theme::BORDER);
 
     // 4 KPI Cards Row: TODAY | STREAK | FINISHED | PACE
     let card_w = ((content_w - 3 * l.kpi_gap) / 4).max(40);
@@ -567,49 +521,18 @@ pub fn render_stats_sheet(buf: &mut GrayBuffer, view: &ReadingStatsView, font: O
                 Some(left_max_w),
             );
 
-            // Right-aligned architectural status badge
+            // Right-aligned high-contrast E-Ink status badge
             let px = w - l.margin_x - pill_w;
             let py = ry + (l.row_h - pill_h) / 2;
-            let pr = 8.0;
-            if row.finished {
-                fill_rounded_rect(buf, px as f32, py as f32, pill_w as f32, pill_h as f32, pr, 18);
-                draw_ui_text_centered_bold(
-                    buf,
-                    font,
-                    "Done",
-                    px + pill_w / 2,
-                    py + (pill_h - pill_text_size as i32) / 2,
-                    pill_text_size,
-                    255,
-                    Some(pill_w - 12),
-                );
+            let label = if row.finished {
+                "Done".to_string()
             } else {
-                let pct_label = format!("{}%", row.progress_percent.min(100));
-                fill_rounded_rect(buf, px as f32, py as f32, pill_w as f32, pill_h as f32, pr, 246);
-                stroke_rounded_rect(
-                    buf,
-                    px as f32,
-                    py as f32,
-                    pill_w as f32,
-                    pill_h as f32,
-                    pr,
-                    1.2,
-                    204,
-                );
-                draw_ui_text_centered(
-                    buf,
-                    font,
-                    &pct_label,
-                    px + pill_w / 2,
-                    py + (pill_h - pill_text_size as i32) / 2,
-                    pill_text_size,
-                    28,
-                    Some(pill_w - 12),
-                );
-            }
+                format!("{}%", row.progress_percent.min(100))
+            };
+            crate::theme::draw_badge(buf, (px, py, pill_w, pill_h), &label, pill_text_size, row.finished, font);
 
             if slot + 1 < visible_rows {
-                draw_hline(buf, l.margin_x, ry + l.row_h - 1, content_w, 1, 232);
+                draw_hline(buf, l.margin_x, ry + l.row_h - 1, content_w, 1, crate::theme::RULE_SUBTLE);
             }
         }
     }

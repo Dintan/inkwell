@@ -1,13 +1,12 @@
 //! Modern Paper E-Ink on-screen QWERTY keyboard overlay (iOS / reMarkable aesthetic).
 
 use crate::draw::{
-    clamp_rect, draw_search_icon, draw_ui_text, draw_ui_text_centered, draw_ui_text_right,
-    fill_rounded_rect, fill_top_rounded_rect, stroke_rounded_rect, stroke_top_rounded_rect, UiFont,
+    clamp_rect, draw_search_icon, draw_ui_text, draw_ui_text_right, fill_rounded_rect,
+    stroke_rounded_rect, UiFont,
 };
 use inkwell_core::{GrayBuffer, Rect};
 
 const SHEET_H: i32 = 524;
-const SHEET_RADIUS: f32 = 24.0;
 const HEADER_H: i32 = 96;
 const PAD_X: i32 = 20;
 const KEY_GAP: i32 = 10;
@@ -118,27 +117,24 @@ pub fn render_keyboard(
     match_count: usize,
     font: Option<&UiFont>,
 ) {
-    let w = buf.width as i32;
-    let h = buf.height as i32;
     let l = compute_layout(buf.width, buf.height);
 
-    // Subtle mist-paper keyboard deck with top-rounded corners
-    fill_top_rounded_rect(buf, 0.0, l.top as f32, w as f32, (h - l.top) as f32, SHEET_RADIUS, 244);
-    stroke_top_rounded_rect(buf, 0.0, l.top as f32, w as f32, (h - l.top) as f32, SHEET_RADIUS, 1.5, 184);
+    // Pure-white E-Ink keyboard deck with crisp 2px solid black top rule (zero shadows)
+    crate::theme::draw_sheet_frame(buf, l.top);
 
-    // Architectural search input field
+    // Crisp 2px black-bordered search input field
     let (ix, iy, iw, ih) = l.input_pill;
-    let ir = 10.0;
-    fill_rounded_rect(buf, ix as f32, iy as f32, iw as f32, ih as f32, ir, 255);
-    stroke_rounded_rect(buf, ix as f32, iy as f32, iw as f32, ih as f32, ir, 1.2, 200);
-    draw_search_icon(buf, (ix + 26) as f32, (iy + ih / 2) as f32, 9.5, 90);
+    let ir = crate::theme::RADIUS_BTN;
+    fill_rounded_rect(buf, ix as f32, iy as f32, iw as f32, ih as f32, ir, crate::theme::BG);
+    stroke_rounded_rect(buf, ix as f32, iy as f32, iw as f32, ih as f32, ir, crate::theme::BORDER_W, crate::theme::BORDER);
+    draw_search_icon(buf, (ix + 26) as f32, (iy + ih / 2) as f32, 9.5, crate::theme::INK);
 
     let display_q = if query.is_empty() {
         "Title, author, or series...".to_string()
     } else {
         format!("{}_", query)
     };
-    let q_ink = if query.is_empty() { 130 } else { 14 };
+    let q_ink = if query.is_empty() { crate::theme::INK_MUTED } else { crate::theme::INK };
     draw_ui_text(
         buf,
         font,
@@ -156,33 +152,18 @@ pub fn render_keyboard(
         ix + iw - 20,
         iy + (ih - 20) / 2,
         20.0,
-        105,
+        crate::theme::INK_MUTED,
         None,
     );
 
-    // Clear architectural button
-    let (cx, cy, cw, ch) = l.clear_btn;
-    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 10.0, 255);
-    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 10.0, 1.2, 204);
-    draw_ui_text_centered(buf, font, "Clear", cx + cw / 2, cy + (ch - 22) / 2, 22.0, 30, None);
+    // Clear & Done buttons
+    crate::theme::draw_button(buf, l.clear_btn, "Clear", 22.0, false, true, font);
+    crate::theme::draw_button(buf, l.done_btn, "Done", 22.0, true, true, font);
 
-    // Done architectural button (solid obsidian)
-    let (dx, dy, dw, dh) = l.done_btn;
-    fill_rounded_rect(buf, dx as f32, dy as f32, dw as f32, dh as f32, 10.0, 18);
-    draw_ui_text_centered(buf, font, "Done", dx + dw / 2, dy + (dh - 22) / 2, 22.0, 255, None);
-
-    // Crisp tactile white keycaps on mist-paper deck
+    // High-contrast flat E-Ink keycaps (2px solid black borders on pure white; solid black for Search)
     for &((kx, ky, kw, kh), _, label, solid) in &l.keys {
-        if solid {
-            fill_rounded_rect(buf, kx as f32, ky as f32, kw as f32, kh as f32, 10.0, 18);
-            draw_ui_text_centered(buf, font, label, kx + kw / 2, ky + (kh - 26) / 2, 26.0, 255, None);
-        } else {
-            // Subtle tactile bottom bevel shadow
-            fill_rounded_rect(buf, kx as f32, (ky + 2) as f32, kw as f32, kh as f32, 10.0, 214);
-            fill_rounded_rect(buf, kx as f32, ky as f32, kw as f32, kh as f32, 10.0, 255);
-            stroke_rounded_rect(buf, kx as f32, ky as f32, kw as f32, kh as f32, 10.0, 1.1, 208);
-            draw_ui_text_centered(buf, font, label, kx + kw / 2, ky + (kh - 28) / 2, 29.0, 18, None);
-        }
+        let fsz = if solid { 26.0 } else { 29.0 };
+        crate::theme::draw_button(buf, (kx, ky, kw, kh), label, fsz, solid, true, font);
     }
 }
 

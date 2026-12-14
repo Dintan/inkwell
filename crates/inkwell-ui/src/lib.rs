@@ -8,6 +8,7 @@ pub mod reader_hud;
 pub mod settings_sheet;
 pub mod shelf;
 pub mod stats_sheet;
+pub mod theme;
 pub mod toc_sheet;
 pub mod wifi_sheet;
 

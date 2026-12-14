@@ -960,8 +960,9 @@ pub fn stroke_circle(
     }
 }
 
-/// Draw a Dieter Rams-inspired architectural e-ink slider with subtle quarter-step
-/// calibration pips, crisp active ink fill, and a paper-white ringed thumb.
+/// Draw a high-contrast E-Ink architectural slider:
+/// pure black quarter-step calibration pips, crisp 2px solid black rail, 6px solid black fill,
+/// and a pure-white thumb with 3px solid black ring and center pip.
 pub fn draw_slider(
     buf: &mut GrayBuffer,
     x: i32,
@@ -972,39 +973,30 @@ pub fn draw_slider(
 ) {
     let max_v = max_value.max(1);
     let frac = (value.min(max_v) as f32) / (max_v as f32);
-    let track_h = 4.0_f32;
     let cy = y as f32;
 
-    // Subtle quarter-step calibration pips along the rail (0%, 25%, 50%, 75%, 100%)
+    // Crisp pure-black quarter-step calibration pips (0%, 25%, 50%, 75%, 100%)
     for q in 0..=4 {
         let px = x + ((w as f32) * (q as f32 / 4.0)).round() as i32;
-        let pip_h = if q == 0 || q == 4 { 12 } else { 8 };
-        draw_vline(buf, px, y - pip_h / 2, pip_h, 1, 188);
+        let pip_h = if q == 0 || q == 4 { 14 } else { 10 };
+        draw_vline(buf, px, y - pip_h / 2, pip_h, 2, 0);
     }
 
-    // Background recessed track
-    fill_rounded_rect(
-        buf,
-        x as f32,
-        cy - track_h * 0.5,
-        w as f32,
-        track_h,
-        2.0,
-        214,
-    );
+    // Crisp 2px solid black baseline rail
+    draw_hline(buf, x, y - 1, w, 2, 0);
 
-    // Active filled ink bar
-    let fill_w = (w as f32 * frac).max(track_h);
-    fill_rounded_rect(buf, x as f32, cy - 2.5, fill_w, 5.0, 2.5, 18);
+    // Active filled solid-black bar (6px tall)
+    let fill_w = (w as f32 * frac).round().max(4.0) as i32;
+    fill_rect(buf, x, y - 3, fill_w, 6, 0);
 
-    // Crisp ringed architectural thumb
+    // High-contrast ringed thumb
     let thumb_x = x as f32 + (w as f32) * frac;
     fill_circle(buf, thumb_x, cy, 14.0, 255);
-    stroke_circle(buf, thumb_x, cy, 14.0, 2.8, 18);
-    fill_circle(buf, thumb_x, cy, 4.0, 18);
+    stroke_circle(buf, thumb_x, cy, 14.0, 3.0, 0);
+    fill_circle(buf, thumb_x, cy, 4.5, 0);
 }
 
-/// Draw a minimalist e-ink slider with vertical chapter-boundary tick marks along the track.
+/// Draw a high-contrast E-Ink chapter scrubber with crisp pure-black chapter boundary ticks.
 pub fn draw_chapter_ticked_slider(
     buf: &mut GrayBuffer,
     x: i32,
@@ -1016,54 +1008,45 @@ pub fn draw_chapter_ticked_slider(
 ) {
     let max_v = max_value.max(1);
     let frac = (value.min(max_v) as f32) / (max_v as f32);
-    let track_h = 6.0_f32;
     let cy_f = cy as f32;
 
-    // Background track
-    fill_rounded_rect(
-        buf,
-        x as f32,
-        cy_f - track_h * 0.5,
-        w as f32,
-        track_h,
-        3.0,
-        205,
-    );
+    // Crisp 2px solid black rail
+    draw_hline(buf, x, cy - 1, w, 2, 0);
 
-    // Chapter boundary tick marks (1.5px x 12px, gray 145)
+    // Chapter boundary tick marks (2px x 14px, pure black)
     for &t in tick_fracs {
         if t.is_finite() && (0.0..=1.0).contains(&t) {
-            let tx = x as f32 + (w as f32) * t;
-            draw_line(buf, tx, cy_f - 6.0, tx, cy_f + 6.0, 1.5, 145);
+            let tx = x + ((w as f32) * t).round() as i32;
+            draw_vline(buf, tx, cy - 7, 14, 2, 0);
         }
     }
 
-    // Active filled track
-    let fill_w = (w as f32 * frac).max(track_h);
-    fill_rounded_rect(buf, x as f32, cy_f - track_h * 0.5, fill_w, track_h, 3.0, 24);
+    // Active filled solid-black bar (6px tall)
+    let fill_w = (w as f32 * frac).round().max(4.0) as i32;
+    fill_rect(buf, x, cy - 3, fill_w, 6, 0);
 
-    // Crisp circular thumb on top
+    // Crisp ringed circular thumb on top
     let thumb_x = x as f32 + (w as f32) * frac;
     fill_circle(buf, thumb_x, cy_f, 15.0, 255);
-    stroke_circle(buf, thumb_x, cy_f, 15.0, 3.0, 20);
-    fill_circle(buf, thumb_x, cy_f, 5.0, 20);
+    stroke_circle(buf, thumb_x, cy_f, 15.0, 3.0, 0);
+    fill_circle(buf, thumb_x, cy_f, 5.0, 0);
 }
 
-/// Draw a modern pill toggle switch.
+/// Draw a high-contrast E-Ink toggle switch (solid black when ON, pure white + 2px black border when OFF).
 pub fn draw_toggle(buf: &mut GrayBuffer, x: i32, y: i32, w: i32, h: i32, on: bool) {
     let radius = (h as f32) * 0.5;
     if on {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, radius, 24);
+        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, radius, 0);
         let knob_r = radius - 5.0;
         let knob_cx = x as f32 + w as f32 - radius;
         fill_circle(buf, knob_cx, y as f32 + radius, knob_r, 255);
     } else {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, radius, 232);
-        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, radius, 2.0, 120);
+        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, radius, 255);
+        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, radius, 2.0, 0);
         let knob_r = radius - 5.0;
         let knob_cx = x as f32 + radius;
         fill_circle(buf, knob_cx, y as f32 + radius, knob_r, 255);
-        stroke_circle(buf, knob_cx, y as f32 + radius, knob_r, 2.0, 90);
+        stroke_circle(buf, knob_cx, y as f32 + radius, knob_r, 2.0, 0);
     }
 }
 
@@ -1714,7 +1697,7 @@ pub fn draw_ui_text_bold(
     } else {
         text.to_string()
     };
-    let bold_gray = gray.saturating_sub(14);
+    let bold_gray = if gray > 128 { gray } else { gray.saturating_sub(14) };
     let w = draw_ui_text(buf, font, &truncated, x, y, size_px, bold_gray, None);
     let _ = draw_ui_text(buf, font, &truncated, x + 1, y, size_px, bold_gray, None);
     w

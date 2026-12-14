@@ -3,7 +3,7 @@
 //! mist-gray stepper buttons, modern pill toggles, and circular-thumb sliders.
 
 use crate::draw::{
-    clamp_rect, draw_bauhaus_close_icon, draw_hline, draw_modern_toggle, draw_slider,
+    clamp_rect, draw_hline, draw_modern_toggle, draw_slider,
     draw_ui_text, draw_ui_text_centered, draw_ui_text_right, fill_rounded_rect,
     fill_top_rounded_rect, stroke_rounded_rect, stroke_top_rounded_rect, UiFont,
 };
@@ -397,10 +397,9 @@ pub fn render_shelf_settings_sheet(
     fill_top_rounded_rect(buf, 0.0, l.top as f32, w as f32, (h - l.top) as f32, SHEET_RADIUS, 255);
     stroke_top_rounded_rect(buf, 0.0, l.top as f32, w as f32, (h - l.top) as f32, SHEET_RADIUS, 2.0, 170);
 
-    let handle_w = 76;
-    fill_rounded_rect(buf, ((w - handle_w) / 2) as f32, (l.top + 13) as f32, handle_w as f32, 6.0, 3.0, 205);
+    crate::theme::draw_sheet_frame(buf, l.top);
 
-    draw_ui_text(buf, font, "Settings", PAD_X, l.top + 44, 28.0, 14, None);
+    crate::draw::draw_ui_text_bold(buf, font, "Settings", PAD_X, l.top + 42, 28.0, crate::theme::INK, None);
 
     draw_action_pill(
         buf,
@@ -410,40 +409,37 @@ pub fn render_shelf_settings_sheet(
         font,
     );
 
-    let (cx, cy, cw, ch) = l.close_btn;
-    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, (ch as f32) * 0.5, 238);
-    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, (ch as f32) * 0.5, 1.5, 184);
-    draw_bauhaus_close_icon(buf, (cx + cw / 2) as f32, (cy + ch / 2) as f32, 11.0, 2.6, 28);
+    crate::theme::draw_close_button(buf, l.close_btn);
 
-    draw_hline(buf, PAD_X, l.row_y[0] - 4, w - 2 * PAD_X, 1, 228);
-    draw_hline(buf, PAD_X, l.row_y[1], w - 2 * PAD_X, 1, 232);
-    draw_hline(buf, PAD_X, l.row_y[2], w - 2 * PAD_X, 1, 232);
-    draw_hline(buf, PAD_X, l.row_y[3], w - 2 * PAD_X, 1, 232);
+    draw_hline(buf, PAD_X, l.row_y[0] - 4, w - 2 * PAD_X, 2, crate::theme::BORDER);
+    draw_hline(buf, PAD_X, l.row_y[1], w - 2 * PAD_X, 1, crate::theme::RULE_SUBTLE);
+    draw_hline(buf, PAD_X, l.row_y[2], w - 2 * PAD_X, 1, crate::theme::RULE_SUBTLE);
+    draw_hline(buf, PAD_X, l.row_y[3], w - 2 * PAD_X, 1, crate::theme::RULE_SUBTLE);
 
     // Row 0: Shelf / UI Font
     let r0_label_y = l.row_y[0] + (l.row_h[0] - 24) / 2;
-    draw_ui_text(buf, font, "Shelf Font", PAD_X, r0_label_y, 24.0, 20, None);
-    draw_grouped_stepper(buf, l.font_prev, l.font_next, "<", ">", ui_font_label, font);
+    crate::draw::draw_ui_text_bold(buf, font, "Shelf Font", PAD_X, r0_label_y, 24.0, crate::theme::INK, None);
+    draw_grouped_stepper(buf, l.font_prev, l.font_next, "‹", "›", ui_font_label, font);
 
-    // Row 1: View [Grid | List]  |  Grid [2x2 | 3x2 | 3x3]
+    // Row 1: View [Grid | List]  |  Grid [2x2 | 3x2 | 4x3]
     let r1_label_y = l.row_y[1] + (l.row_h[1] - 24) / 2;
-    draw_ui_text(buf, font, "View", PAD_X, r1_label_y, 24.0, 20, None);
+    crate::draw::draw_ui_text_bold(buf, font, "View", PAD_X, r1_label_y, 24.0, crate::theme::INK, None);
     let vx = l.view_grid.0;
     let vy = l.view_grid.1;
     let vw = l.view_list.0 + l.view_list.2 - vx;
     let vh = l.view_grid.3;
-    fill_rounded_rect(buf, vx as f32, vy as f32, vw as f32, vh as f32, 14.0, 238);
-    stroke_rounded_rect(buf, vx as f32, vy as f32, vw as f32, vh as f32, 14.0, 1.5, 184);
+    fill_rounded_rect(buf, vx as f32, vy as f32, vw as f32, vh as f32, crate::theme::RADIUS_BTN, crate::theme::BG);
+    stroke_rounded_rect(buf, vx as f32, vy as f32, vw as f32, vh as f32, crate::theme::RADIUS_BTN, crate::theme::BORDER_W, crate::theme::BORDER);
     draw_segment_pill(buf, l.view_grid, "Grid", !settings.shelf_list_view, font);
     draw_segment_pill(buf, l.view_list, "List", settings.shelf_list_view, font);
 
-    // Contextual right-hand control (no duplicate "Grid"/"Rows" label next to View)
+    // Contextual right-hand control
     let gx = l.grid_2x2.0;
     let gy = l.grid_2x2.1;
     let gw = l.grid_3x3.0 + l.grid_3x3.2 - gx;
     let gh = l.grid_2x2.3;
-    fill_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, 14.0, 238);
-    stroke_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, 14.0, 1.5, 184);
+    fill_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, crate::theme::RADIUS_BTN, crate::theme::BG);
+    stroke_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, crate::theme::RADIUS_BTN, crate::theme::BORDER_W, crate::theme::BORDER);
     if settings.shelf_list_view {
         draw_segment_pill(buf, l.grid_2x2, "6", settings.shelf_list_rows == 6, font);
         draw_segment_pill(
@@ -508,7 +504,7 @@ pub fn render_shelf_settings_sheet(
         upload_addr.is_some(),
         font,
     );
-    draw_action_pill(buf, l.sleep_cover_btn, "Sleep", true, font);
+    draw_command_button(buf, l.sleep_cover_btn, "Sleep", font);
 
     if let Some(addr) = upload_addr {
         let info_y = l.dark_btn.1 + l.dark_btn.3 + 6;
@@ -676,44 +672,20 @@ pub fn render_settings_sheet_ex(
     font: Option<&UiFont>,
 ) {
     let w = buf.width as i32;
-    let h = buf.height as i32;
     let l = compute_layout(buf.width, buf.height, supports_warmth);
 
-    // Top-rounded floating white sheet + crisp subtle border
-    fill_top_rounded_rect(buf, 0.0, l.top as f32, w as f32, (h - l.top) as f32, SHEET_RADIUS, 255);
-    stroke_top_rounded_rect(buf, 0.0, l.top as f32, w as f32, (h - l.top) as f32, SHEET_RADIUS, 2.0, 170);
+    // Crisp full-width pure-white E-Ink sheet with 2px solid black top border
+    crate::theme::draw_sheet_frame(buf, l.top);
 
-    // Centered drag handle pill
-    let handle_w = 76;
-    fill_rounded_rect(
-        buf,
-        ((w - handle_w) / 2) as f32,
-        (l.top + 13) as f32,
-        handle_w as f32,
-        6.0,
-        3.0,
-        205,
-    );
-
-    // Architectural underlined tabs (matching Contents & Bookmarks sheet)
+    // High-contrast underlined tabs
     draw_editorial_tab(buf, l.tab_type, "Typography", tab == SettingsTab::Type, font);
     draw_editorial_tab(buf, l.tab_display, "Display", tab == SettingsTab::Display, font);
 
-    // Refined rounded-square close button
-    let (cx, cy, cw, ch) = l.close_btn;
-    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 12.0, 242);
-    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 12.0, 1.2, 196);
-    draw_bauhaus_close_icon(
-        buf,
-        (cx + cw / 2) as f32,
-        (cy + ch / 2) as f32,
-        10.0,
-        2.4,
-        24,
-    );
+    // Crisp 2px black-bordered close button
+    crate::theme::draw_close_button(buf, l.close_btn);
 
-    // Subtle whisper divider below header
-    draw_hline(buf, PAD_X, l.content_top - 4, w - 2 * PAD_X, 1, 218);
+    // Crisp 2px solid black header divider
+    draw_hline(buf, PAD_X, l.content_top - 4, w - 2 * PAD_X, 2, crate::theme::BORDER);
 
     match tab {
         SettingsTab::Type => render_type_tab(buf, settings, &l, font),
@@ -732,15 +704,15 @@ fn render_type_tab(
     let w = buf.width as i32;
     let right_label_x = l.mid_x + 28;
 
-    // Subtle horizontal hairlines between rows (no heavy black grid!)
+    // Crisp row separators
     for i in 0..3 {
         let hy = l.type_row_y[i] + l.type_row_h[i];
-        draw_hline(buf, PAD_X, hy, w - 2 * PAD_X, 1, 232);
+        draw_hline(buf, PAD_X, hy, w - 2 * PAD_X, 1, crate::theme::RULE_SUBTLE);
     }
 
-    // --- Row 1: Font (unified grouped capsule) ---
+    // --- Row 1: Font ---
     let r1_label_y = l.type_row_y[0] + (l.type_row_h[0] - 24) / 2;
-    draw_ui_text(buf, font, "Font", PAD_X, r1_label_y, 24.0, 20, None);
+    crate::draw::draw_ui_text_bold(buf, font, "Font", PAD_X, r1_label_y, 24.0, crate::theme::INK, None);
     draw_grouped_stepper(
         buf,
         l.font_prev,
@@ -751,9 +723,9 @@ fn render_type_tab(
         font,
     );
 
-    // --- Row 2: Size | Weight (unified architectural steppers) ---
+    // --- Row 2: Size | Weight ---
     let r2_label_y = l.type_row_y[1] + (l.type_row_h[1] - 24) / 2;
-    draw_ui_text(buf, font, "Size", PAD_X, r2_label_y, 24.0, 20, None);
+    crate::draw::draw_ui_text_bold(buf, font, "Size", PAD_X, r2_label_y, 24.0, crate::theme::INK, None);
     draw_grouped_stepper(
         buf,
         l.size_dec,
@@ -764,7 +736,7 @@ fn render_type_tab(
         font,
     );
 
-    draw_ui_text(buf, font, "Weight", right_label_x, r2_label_y, 24.0, 20, None);
+    crate::draw::draw_ui_text_bold(buf, font, "Weight", right_label_x, r2_label_y, 24.0, crate::theme::INK, None);
     draw_grouped_stepper(
         buf,
         l.bold_dec,
@@ -777,7 +749,7 @@ fn render_type_tab(
 
     // --- Row 3: Spacing | Margins ---
     let r3_label_y = l.type_row_y[2] + (l.type_row_h[2] - 24) / 2;
-    draw_ui_text(buf, font, "Spacing", PAD_X, r3_label_y, 24.0, 20, None);
+    crate::draw::draw_ui_text_bold(buf, font, "Spacing", PAD_X, r3_label_y, 24.0, crate::theme::INK, None);
     draw_grouped_stepper(
         buf,
         l.lh_dec,
@@ -788,21 +760,21 @@ fn render_type_tab(
         font,
     );
 
-    draw_ui_text(buf, font, "Margins", right_label_x, r3_label_y, 24.0, 20, None);
+    crate::draw::draw_ui_text_bold(buf, font, "Margins", right_label_x, r3_label_y, 24.0, crate::theme::INK, None);
     let preset = MarginPreset::from_margin_x(settings.margin_x);
     let track_x = l.margin_narrow.0;
     let track_y = l.margin_narrow.1;
     let track_w = l.margin_wide.0 + l.margin_wide.2 - track_x;
     let track_h = l.margin_narrow.3;
-    fill_rounded_rect(buf, track_x as f32, track_y as f32, track_w as f32, track_h as f32, 10.0, 242);
-    stroke_rounded_rect(buf, track_x as f32, track_y as f32, track_w as f32, track_h as f32, 10.0, 1.2, 192);
+    fill_rounded_rect(buf, track_x as f32, track_y as f32, track_w as f32, track_h as f32, crate::theme::RADIUS_BTN, crate::theme::BG);
+    stroke_rounded_rect(buf, track_x as f32, track_y as f32, track_w as f32, track_h as f32, crate::theme::RADIUS_BTN, crate::theme::BORDER_W, crate::theme::BORDER);
     draw_segment_pill(buf, l.margin_narrow, "S", preset == MarginPreset::Narrow, font);
     draw_segment_pill(buf, l.margin_normal, "M", preset == MarginPreset::Normal, font);
     draw_segment_pill(buf, l.margin_wide, "L", preset == MarginPreset::Wide, font);
 
     // --- Row 4: Justify | Hyphenation ---
     let r4_label_y = l.type_row_y[3] + (l.type_row_h[3] - 24) / 2;
-    draw_ui_text(buf, font, "Justify", PAD_X, r4_label_y, 24.0, 24, None);
+    crate::draw::draw_ui_text_bold(buf, font, "Justify", PAD_X, r4_label_y, 24.0, crate::theme::INK, None);
     draw_modern_toggle(
         buf,
         l.justify_toggle.0,
@@ -812,7 +784,7 @@ fn render_type_tab(
         settings.justify,
     );
 
-    draw_ui_text(buf, font, "Hyphenate", right_label_x, r4_label_y, 24.0, 24, None);
+    crate::draw::draw_ui_text_bold(buf, font, "Hyphenate", right_label_x, r4_label_y, 24.0, crate::theme::INK, None);
     draw_modern_toggle(
         buf,
         l.hyphen_toggle.0,
@@ -837,13 +809,13 @@ fn render_display_tab(
     let sep_count = if supports_warmth { 2 } else { 1 };
     for i in 0..sep_count {
         let hy = l.disp_row_y[i] + l.disp_row_h[i];
-        draw_hline(buf, PAD_X, hy, w - 2 * PAD_X, 1, 232);
+        draw_hline(buf, PAD_X, hy, w - 2 * PAD_X, 1, crate::theme::RULE_SUBTLE);
     }
 
     // --- Brightness Slider ---
     let b_val = settings.brightness.min(24);
     let b_label_y = l.brightness_slider.1 - 56;
-    draw_ui_text(buf, font, "Brightness", PAD_X, b_label_y, 25.0, 20, None);
+    crate::draw::draw_ui_text_bold(buf, font, "Brightness", PAD_X, b_label_y, 25.0, crate::theme::INK, None);
     draw_ui_text_right(
         buf,
         font,
@@ -851,7 +823,7 @@ fn render_display_tab(
         w - PAD_X,
         b_label_y,
         23.0,
-        90,
+        crate::theme::INK,
         None,
     );
     draw_slider(
@@ -867,7 +839,7 @@ fn render_display_tab(
     if supports_warmth {
         let w_val = settings.warmth.min(24);
         let w_label_y = l.warmth_slider.1 - 56;
-        draw_ui_text(buf, font, "Warmth", PAD_X, w_label_y, 25.0, 20, None);
+        crate::draw::draw_ui_text_bold(buf, font, "Warmth", PAD_X, w_label_y, 25.0, crate::theme::INK, None);
         draw_ui_text_right(
             buf,
             font,
@@ -875,7 +847,7 @@ fn render_display_tab(
             w - PAD_X,
             w_label_y,
             23.0,
-            90,
+            crate::theme::INK,
             None,
         );
         draw_slider(
@@ -926,20 +898,7 @@ fn draw_command_button(
     label: &str,
     font: Option<&UiFont>,
 ) {
-    let (x, y, w, h) = rect;
-    let r = 10.0;
-    fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 255);
-    stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 2.0, 22);
-    crate::draw::draw_ui_text_centered_bold(
-        buf,
-        font,
-        label,
-        x + w / 2,
-        y + (h - 21) / 2,
-        21.0,
-        18,
-        Some(w - 18),
-    );
+    crate::theme::draw_button(buf, rect, label, 21.0, false, true, font);
 }
 
 fn draw_action_pill(
@@ -949,34 +908,7 @@ fn draw_action_pill(
     active: bool,
     font: Option<&UiFont>,
 ) {
-    let (x, y, w, h) = rect;
-    let r = 10.0;
-    if active {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 18);
-        draw_ui_text_centered(
-            buf,
-            font,
-            label,
-            x + w / 2,
-            y + (h - 21) / 2,
-            21.0,
-            255,
-            Some(w - 18),
-        );
-    } else {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 242);
-        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.2, 192);
-        draw_ui_text_centered(
-            buf,
-            font,
-            label,
-            x + w / 2,
-            y + (h - 21) / 2,
-            21.0,
-            24,
-            Some(w - 18),
-        );
-    }
+    crate::theme::draw_button(buf, rect, label, 21.0, active, true, font);
 }
 
 fn draw_editorial_tab(
@@ -986,15 +918,7 @@ fn draw_editorial_tab(
     active: bool,
     font: Option<&UiFont>,
 ) {
-    let (x, y, w, h) = rect;
-    let ty = y + (h - 24) / 2;
-    if active {
-        crate::draw::draw_ui_text_centered_bold(buf, font, label, x + w / 2, ty, 24.0, 16, Some(w - 16));
-        let tw = crate::draw::measure_ui_text_bold(font, label, 24.0).min(w - 16);
-        crate::draw::fill_rect(buf, x + (w - tw) / 2, y + h - 2, tw, 3, 18);
-    } else {
-        draw_ui_text_centered(buf, font, label, x + w / 2, ty, 24.0, 108, Some(w - 16));
-    }
+    crate::theme::draw_tab(buf, rect, label, 24.0, active, font);
 }
 
 fn draw_grouped_stepper(
@@ -1010,31 +934,31 @@ fn draw_grouped_stepper(
     let gy = left_rect.1;
     let gw = (right_rect.0 + right_rect.2) - gx;
     let gh = left_rect.3;
-    fill_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, 10.0, 242);
-    stroke_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, 10.0, 1.2, 192);
+    fill_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, crate::theme::RADIUS_BTN, crate::theme::BG);
+    stroke_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, crate::theme::RADIUS_BTN, crate::theme::BORDER_W, crate::theme::BORDER);
 
-    // Subtle inner vertical separators
-    crate::draw::draw_vline(buf, left_rect.0 + left_rect.2, gy + 10, gh - 20, 1, 198);
-    crate::draw::draw_vline(buf, right_rect.0, gy + 10, gh - 20, 1, 198);
+    // Crisp full-height 1.5px black vertical cell rules
+    crate::draw::draw_vline(buf, left_rect.0 + left_rect.2, gy + 2, gh - 4, 2, crate::theme::BORDER);
+    crate::draw::draw_vline(buf, right_rect.0, gy + 2, gh - 4, 2, crate::theme::BORDER);
 
-    draw_ui_text_centered(
+    crate::draw::draw_ui_text_centered_bold(
         buf,
         font,
         left_label,
         left_rect.0 + left_rect.2 / 2,
         gy + (gh - 25) / 2,
         26.0,
-        18,
+        crate::theme::INK,
         None,
     );
-    draw_ui_text_centered(
+    crate::draw::draw_ui_text_centered_bold(
         buf,
         font,
         right_label,
         right_rect.0 + right_rect.2 / 2,
         gy + (gh - 25) / 2,
         26.0,
-        18,
+        crate::theme::INK,
         None,
     );
 
@@ -1047,7 +971,7 @@ fn draw_grouped_stepper(
         mid_left + mid_w / 2,
         gy + (gh - 22) / 2,
         22.0,
-        18,
+        crate::theme::INK,
         Some(mid_w),
     );
 }
@@ -1063,16 +987,16 @@ fn draw_segment_pill(
     if selected {
         fill_rounded_rect(
             buf,
-            (x + 4) as f32,
-            (y + 4) as f32,
-            (w - 8) as f32,
-            (h - 8) as f32,
-            7.0,
-            18,
+            (x + 3) as f32,
+            (y + 3) as f32,
+            (w - 6) as f32,
+            (h - 6) as f32,
+            4.0,
+            crate::theme::INK,
         );
-        draw_ui_text_centered(buf, font, label, x + w / 2, y + (h - 22) / 2, 22.0, 255, None);
+        crate::draw::draw_ui_text_centered_bold(buf, font, label, x + w / 2, y + (h - 22) / 2, 22.0, crate::theme::BG, None);
     } else {
-        draw_ui_text_centered(buf, font, label, x + w / 2, y + (h - 22) / 2, 22.0, 65, None);
+        draw_ui_text_centered(buf, font, label, x + w / 2, y + (h - 22) / 2, 22.0, crate::theme::INK, None);
     }
 }
 
