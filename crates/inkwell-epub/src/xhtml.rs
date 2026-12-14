@@ -418,6 +418,9 @@ fn walk_blocks(
                 let class_str = get_attr(&attrs_ref, "class").unwrap_or_default();
                 let classes: Vec<&str> = class_str.split_whitespace().collect();
                 let inline_style = get_attr(&attrs_ref, "style");
+                let epub_type = get_epub_type(&attrs_ref)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
 
                 let decl = css.resolve_with_ancestors(
                     &tag,
@@ -537,9 +540,45 @@ fn walk_blocks(
                             style.margin_left_em += 1.0;
                             style.margin_bottom_em = style.margin_bottom_em.max(0.25);
                         }
+                        // Standard Ebooks verse indentation classes (.i1 .. .i4)
+                        for c in &classes {
+                            match c.to_ascii_lowercase().as_str() {
+                                "i1" => { style.margin_left_em += 1.0; style.text_indent_em = 0.0; }
+                                "i2" => { style.margin_left_em += 2.0; style.text_indent_em = 0.0; }
+                                "i3" => { style.margin_left_em += 3.0; style.text_indent_em = 0.0; }
+                                "i4" => { style.margin_left_em += 4.0; style.text_indent_em = 0.0; }
+                                _ => {}
+                            }
+                        }
                         decl.apply_to_block_style(&mut style);
 
-                        let base_inline = inline_from_block(&style, &decl, false);
+                        let in_epigraph = ancestor_classes.iter().any(|c| c == "__se_epigraph");
+                        let is_signature = epub_type.contains("signature")
+                            || classes.iter().any(|c| c.eq_ignore_ascii_case("signature"));
+                        let is_salutation = epub_type.contains("salutation")
+                            || classes.iter().any(|c| c.eq_ignore_ascii_case("salutation"));
+                        let is_telegram = classes.iter().any(|c| c.eq_ignore_ascii_case("telegram"));
+
+                        let mut base_inline = inline_from_block(&style, &decl, false);
+                        if in_epigraph {
+                            style.text_indent_em = 0.0;
+                            if decl.italic.is_none() {
+                                base_inline.italic = true;
+                            }
+                        }
+                        if is_signature {
+                            style.align = TextAlign::Right;
+                            style.text_indent_em = 0.0;
+                            base_inline.small_caps = true;
+                        } else if is_salutation {
+                            style.text_indent_em = 0.0;
+                            if decl.italic.is_none() {
+                                base_inline.italic = true;
+                            }
+                        }
+                        if is_telegram {
+                            base_inline.small_caps = true;
+                        }
                         let mut spans = collect_spans(child, css, &base_inline);
                         if tag == "li" && !spans.is_empty() {
                             let mut bullet = spans[0].clone();
@@ -648,14 +687,39 @@ fn walk_blocks(
                             });
                         }
                     }
+                    "cite" => {
+                        let mut style = inherited.clone();
+                        style.align = TextAlign::Right;
+                        style.text_indent_em = 0.0;
+                        style.margin_top_em = style.margin_top_em.max(0.45);
+                        decl.apply_to_block_style(&mut style);
+                        let mut base_inline = inline_from_block(&style, &decl, false);
+                        if ancestor_classes.iter().any(|c| c == "__se_epigraph") {
+                            base_inline.italic = false;
+                            base_inline.small_caps = true;
+                        } else if decl.italic.is_none() {
+                            base_inline.italic = true;
+                        }
+                        let spans = collect_spans(child, css, &base_inline);
+                        if !spans.is_empty() {
+                            blocks.push(Block::Paragraph { style, spans });
+                        }
+                    }
                     "div" | "section" | "article" | "blockquote" | "header" | "footer"
                     | "aside" | "main" | "ul" | "ol" | "figure" => {
                         let mut child_style = inherited.clone();
-                        if tag == "blockquote" {
-                            child_style.margin_left_em += 1.5;
-                            child_style.margin_right_em += 1.5;
+                        let is_epigraph_block = epub_type.contains("epigraph")
+                            || classes.iter().any(|c| c.eq_ignore_ascii_case("epigraph"));
+                        let is_letter_block = epub_type.contains("letter")
+                            || classes.iter().any(|c| c.eq_ignore_ascii_case("letter"));
+                        if tag == "blockquote" || is_epigraph_block {
+                            child_style.margin_left_em = child_style.margin_left_em.max(1.5);
+                            child_style.margin_right_em = child_style.margin_right_em.max(1.5);
                             child_style.margin_top_em = child_style.margin_top_em.max(0.6);
                             child_style.margin_bottom_em = child_style.margin_bottom_em.max(0.6);
+                        } else if is_letter_block {
+                            child_style.margin_left_em = child_style.margin_left_em.max(1.2);
+                            child_style.margin_right_em = child_style.margin_right_em.max(1.2);
                         }
                         decl.apply_to_block_style(&mut child_style);
 
@@ -665,6 +729,9 @@ fn walk_blocks(
                             let saved_len = ancestor_classes.len();
                             for c in &classes {
                                 ancestor_classes.push(c.to_ascii_lowercase());
+                            }
+                            if is_epigraph_block {
+                                ancestor_classes.push("__se_epigraph".to_string());
                             }
                             walk_blocks(
                                 child,
@@ -1025,9 +1092,24 @@ fn collect_spans_rec(
                 let decl = css.resolve(&tag, &classes, inline_style.as_deref());
                 let mut next = state.clone();
 
+                let inline_epub_type = get_epub_type(&attrs_ref)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+
                 match tag.as_str() {
-                    "em" | "i" | "cite" | "dfn" | "var" => next.italic = true,
+                    // Standard Ebooks core.css italic inversion: <em>/<i> inside italic context flips to roman
+                    "em" | "i" => next.italic = !state.italic,
+                    "cite" | "dfn" | "var" => next.italic = true,
                     "strong" | "b" => next.bold = true,
+                    "abbr" => {
+                        if inline_epub_type.contains("se:era")
+                            || classes.iter().any(|c| {
+                                c.eq_ignore_ascii_case("era") || c.eq_ignore_ascii_case("eoc")
+                            })
+                        {
+                            next.small_caps = true;
+                        }
+                    }
                     "small" => next.font_size_em = Some(next.font_size_em.unwrap_or(1.0) * 0.85),
                     "sup" => {
                         next.superscript = true;

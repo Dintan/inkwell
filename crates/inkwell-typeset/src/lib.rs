@@ -1478,16 +1478,23 @@ fn right_protrusion_em(ch: char) -> f32 {
 
 /// Build Knuth-Plass items for a text block, break into optimal lines, apply Hermann Zapf `hz`
 /// micro-scaling and optical margin alignment, and position glyph runs.
-/// Standard Ebooks Manual of Style micro-typography pass:
+/// Standard Ebooks Manual of Style (`se typogrify`) micro-typography pass:
 /// - Converts straight quotes (`"`, `'`) into typographer's curly quotes (`“ ”`, `‘ ’`)
-/// - Converts `...` into true ellipsis (`…`) and `--` / `---` into em-dash (`—`)
+/// - Converts `...` into true ellipsis (`…`) with hair-spaced non-breaking attachment after words
+/// - Converts `--` / `---` into em-dash (`—`) and clean numeric ranges (`1914-1918`) into en-dash (`–`)
 /// - Inserts a hair space (`U+200A`) between adjacent quotation marks (`“‘`, `’”`, `‘“`, `”’`)
 /// Zero-allocation fast path when the input is already typographically clean.
 fn normalize_book_typography(text: &str) -> std::borrow::Cow<'_, str> {
+    let has_digit_hyphen = text
+        .as_bytes()
+        .windows(3)
+        .any(|w| w[0].is_ascii_digit() && w[1] == b'-' && w[2].is_ascii_digit());
     if !text.contains('"')
         && !text.contains('\'')
         && !text.contains("--")
         && !text.contains("...")
+        && !text.contains('\u{2026}')
+        && !has_digit_hyphen
         && !text.contains("“‘")
         && !text.contains("’”")
         && !text.contains("‘“")
@@ -1497,7 +1504,7 @@ fn normalize_book_typography(text: &str) -> std::borrow::Cow<'_, str> {
     }
 
     let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len() + 8);
+    let mut out = String::with_capacity(text.len() + 12);
     let mut i = 0;
     let mut prev: Option<char> = None;
 
@@ -1505,11 +1512,18 @@ fn normalize_book_typography(text: &str) -> std::borrow::Cow<'_, str> {
         let ch = chars[i];
         let next = chars.get(i + 1).copied();
 
-        // Ellipsis: ... -> …
-        if ch == '.' && next == Some('.') && chars.get(i + 2).copied() == Some('.') {
+        // Ellipsis: ... or … (with Standard Ebooks hair-space attachment after word chars)
+        let is_triple_dot =
+            ch == '.' && next == Some('.') && chars.get(i + 2).copied() == Some('.');
+        if is_triple_dot || ch == '\u{2026}' {
+            if prev.map(|c| c.is_alphanumeric()).unwrap_or(false) {
+                out.push('\u{2060}');
+                out.push('\u{200A}');
+                out.push('\u{2060}');
+            }
             out.push('\u{2026}');
             prev = Some('\u{2026}');
-            i += 3;
+            i += if is_triple_dot { 3 } else { 1 };
             continue;
         }
 
@@ -1520,6 +1534,25 @@ fn normalize_book_typography(text: &str) -> std::borrow::Cow<'_, str> {
             prev = Some('\u{2014}');
             i += step;
             continue;
+        }
+
+        // En-dash numeric range (e.g. 1914-1918, pp. 12-15) — avoid multi-hyphen ISBNs/UUIDs
+        if ch == '-'
+            && prev.map(|c| c.is_ascii_digit()).unwrap_or(false)
+            && next.map(|c| c.is_ascii_digit()).unwrap_or(false)
+        {
+            let before_ok = i < 2 || chars[i - 2] != '-';
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            let after_ok = chars.get(j).copied() != Some('-');
+            if before_ok && after_ok {
+                out.push('\u{2013}');
+                prev = Some('\u{2013}');
+                i += 1;
+                continue;
+            }
         }
 
         let is_open_ctx = matches!(
@@ -2978,8 +3011,8 @@ mod tests {
     #[test]
     fn standard_ebooks_smart_typography_and_break_indent() {
         assert_eq!(
-            normalize_book_typography("\"Wait--don't go...\" she said, \"'Truly?'\" in the '90s."),
-            "“Wait—don’t go…” she said, “\u{200A}‘Truly?’\u{200A}” in the ’90s."
+            normalize_book_typography("\"Wait--don't go...\" she said, \"'Truly?'\" in 1914-1918."),
+            "“Wait—don’t go\u{2060}\u{200A}\u{2060}…” she said, “\u{200A}‘Truly?’\u{200A}” in 1914–1918."
         );
         // Zero-allocation fast path when already clean
         assert!(matches!(

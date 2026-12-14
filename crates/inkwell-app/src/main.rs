@@ -2054,6 +2054,20 @@ impl AppState {
             Vec::new()
         };
 
+        let pages_left_in_ch = pages_in_ch.saturating_sub(page_index + 1);
+        let est_chapter_minutes = if pages_left_in_ch == 0 {
+            None
+        } else {
+            let total_secs: u64 = self.daily_stats.values().map(|d| d.seconds).sum();
+            let total_pgs: u64 = self.daily_stats.values().map(|d| d.pages as u64).sum();
+            let pace_pph = if total_secs >= 300 && total_pgs > 0 {
+                ((total_pgs as f64) * 3600.0 / (total_secs as f64)).clamp(20.0, 120.0)
+            } else {
+                45.0
+            };
+            Some(((pages_left_in_ch as f64 / pace_pph) * 60.0).ceil().max(1.0) as u32)
+        };
+
         ReaderHudState {
             book_title: clean_display_title(&book.epub.title).to_string(),
             book_author: normalize_author(&book.epub.author),
@@ -2081,6 +2095,7 @@ impl AppState {
                 .last()
                 .map(|&(_, _, bp)| format!("p. {}", bp.max(1))),
             scrubber_preview: self.scrubber_preview.clone(),
+            est_chapter_minutes,
         }
     }
 
