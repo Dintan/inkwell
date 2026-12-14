@@ -403,49 +403,21 @@ pub fn render_shelf(
     let status_left = bat_icon_x - 8 - bat_label_w;
 
     let count_str = format!("{} books", books.len());
-    if !matches!(state.filter, ShelfFilter::All) {
-        let (bx, by, bw, bh) = layout.back_btn;
-        crate::theme::draw_nav_button(buf, (bx, by, bw, bh), "Library", false, true, font);
-
-        let group_title = match &state.filter {
-            ShelfFilter::Series(s) => s.as_str(),
-            ShelfFilter::Author(a) => a.as_str(),
-            ShelfFilter::Reading => "Reading",
-            ShelfFilter::All => "Library",
-        };
-        let group_x = bx + bw + 18;
+    let drilled_in = matches!(state.filter, ShelfFilter::Series(_) | ShelfFilter::Author(_));
+    if drilled_in {
+        // Row 1: clean navigation bar — only `‹ Library` on left + status/icons on right
+        crate::theme::draw_nav_button(buf, layout.back_btn, "Library", false, true, font);
+    } else if matches!(state.filter, ShelfFilter::Reading) {
+        crate::theme::draw_nav_button(buf, layout.back_btn, "Library", false, true, font);
+        let group_x = layout.back_btn.0 + layout.back_btn.2 + 18;
         let avail_w = (status_left - 20 - group_x).max(0);
-        let count_w = measure_ui_text(font, &count_str, 20.0);
-        if avail_w >= count_w + 80 {
-            let max_title_w = avail_w - count_w - 14;
+        if avail_w > 40 {
             draw_ui_text_bold(
                 buf,
                 font,
-                group_title,
+                "Reading",
                 group_x,
-                by + (bh - 32) / 2,
-                32.0,
-                crate::theme::INK,
-                Some(max_title_w),
-            );
-            let actual_title_w = measure_ui_text_bold(font, group_title, 32.0).min(max_title_w);
-            draw_ui_text(
-                buf,
-                font,
-                &count_str,
-                group_x + actual_title_w + 14,
-                by + (bh - 20) / 2 + 3,
-                20.0,
-                crate::theme::INK_MUTED,
-                None,
-            );
-        } else if avail_w > 40 {
-            draw_ui_text_bold(
-                buf,
-                font,
-                group_title,
-                group_x,
-                by + (bh - 32) / 2,
+                layout.back_btn.1 + (layout.back_btn.3 - 32) / 2,
                 32.0,
                 crate::theme::INK,
                 Some(avail_w),
@@ -504,65 +476,92 @@ pub fn render_shelf(
     let aa_ink = crate::theme::draw_icon_button_frame(buf, (sx, sy, sw, sh), false);
     draw_ui_text_centered_bold(buf, font, "Aa", sx + sw / 2, sy + (sh - 25) / 2, 25.0, aa_ink, None);
 
-    // --- Crisp E-Ink Search Input & Filter Row ---
-    let (qbx, qby, qbw, qbh) = layout.search_btn;
-    let field_r = crate::theme::RADIUS_BTN;
-    if state.search_query.is_empty() {
-        fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, crate::theme::BG);
-        stroke_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, crate::theme::BORDER_W, crate::theme::BORDER);
-        draw_search_icon(buf, (qbx + 26) as f32, (qby + qbh / 2) as f32, 9.5, crate::theme::INK);
-        draw_ui_text(
+    if drilled_in {
+        // Row 2 (Drilled-in Series / Author Context Bar): full-width title + count on left,
+        // crisp `All Series` / `All Authors` switcher + `Sort` on right — zero clutter!
+        let (group_title, switch_label) = match &state.filter {
+            ShelfFilter::Series(s) => (s.as_str(), "All Series"),
+            ShelfFilter::Author(a) => (a.as_str(), "All Authors"),
+            _ => ("Library", "Series"),
+        };
+        let row2_y = layout.sort_btn.1;
+        let row2_h = layout.sort_btn.3;
+        let avail_w = (layout.series_btn.0 - 18 - MARGIN_X).max(120);
+        let count_w = measure_ui_text(font, &count_str, 20.0);
+        let max_title_w = (avail_w - count_w - 16).max(80);
+        draw_ui_text_bold(
             buf,
             font,
-            "Search library...",
-            qbx + 48,
-            qby + (qbh - 22) / 2,
-            22.0,
-            crate::theme::INK_MUTED,
-            Some(qbw - 62),
+            group_title,
+            MARGIN_X,
+            row2_y + (row2_h - 30) / 2,
+            30.0,
+            crate::theme::INK,
+            Some(max_title_w),
         );
+        let actual_title_w = measure_ui_text_bold(font, group_title, 30.0).min(max_title_w);
+        if MARGIN_X + actual_title_w + 14 + count_w <= layout.series_btn.0 - 12 {
+            draw_ui_text(
+                buf,
+                font,
+                &count_str,
+                MARGIN_X + actual_title_w + 14,
+                row2_y + (row2_h - 20) / 2 + 2,
+                20.0,
+                crate::theme::INK_MUTED,
+                None,
+            );
+        }
+        draw_filter_pill(buf, layout.series_btn, switch_label, false, font);
+        let sort_label = format!("Sort: {}", state.sort.label());
+        draw_filter_pill(buf, layout.sort_btn, &sort_label, false, font);
     } else {
-        fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, crate::theme::INK);
-        draw_search_icon(buf, (qbx + 26) as f32, (qby + qbh / 2) as f32, 9.5, crate::theme::BG);
-        let max_q_w = (layout.search_clear_btn.0 - qbx - 54).max(60);
-        draw_ui_text(
-            buf,
-            font,
-            &state.search_query,
-            qbx + 48,
-            qby + (qbh - 22) / 2,
-            22.0,
-            crate::theme::BG,
-            Some(max_q_w),
-        );
-        let (cx, cy, cw, ch) = layout.search_clear_btn;
-        draw_ui_text_centered_bold(buf, font, "×", cx + cw / 2, cy + (ch - 26) / 2, 26.0, crate::theme::BG, None);
+        // --- Crisp E-Ink Search Input & Filter Row ---
+        let (qbx, qby, qbw, qbh) = layout.search_btn;
+        let field_r = crate::theme::RADIUS_BTN;
+        if state.search_query.is_empty() {
+            fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, crate::theme::BG);
+            stroke_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, crate::theme::BORDER_W, crate::theme::BORDER);
+            draw_search_icon(buf, (qbx + 26) as f32, (qby + qbh / 2) as f32, 9.5, crate::theme::INK);
+            draw_ui_text(
+                buf,
+                font,
+                "Search library...",
+                qbx + 48,
+                qby + (qbh - 22) / 2,
+                22.0,
+                crate::theme::INK_MUTED,
+                Some(qbw - 62),
+            );
+        } else {
+            fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, crate::theme::INK);
+            draw_search_icon(buf, (qbx + 26) as f32, (qby + qbh / 2) as f32, 9.5, crate::theme::BG);
+            let max_q_w = (layout.search_clear_btn.0 - qbx - 54).max(60);
+            draw_ui_text(
+                buf,
+                font,
+                &state.search_query,
+                qbx + 48,
+                qby + (qbh - 22) / 2,
+                22.0,
+                crate::theme::BG,
+                Some(max_q_w),
+            );
+            let (cx, cy, cw, ch) = layout.search_clear_btn;
+            draw_ui_text_centered_bold(buf, font, "×", cx + cw / 2, cy + (ch - 26) / 2, 26.0, crate::theme::BG, None);
+        }
+
+        // Editorial underlined tab filters (Reading, Authors, Series)
+        let reading_active = matches!(state.filter, ShelfFilter::Reading);
+        draw_filter_tab(buf, layout.reading_btn, "Reading", reading_active, font);
+        draw_filter_tab(buf, layout.author_btn, "Authors", false, font);
+        draw_filter_tab(buf, layout.series_btn, "Series", false, font);
+
+        // Sort chip (clean architectural frame)
+        let (sox, soy, sow, soh) = layout.sort_btn;
+        let sort_label = format!("Sort: {}", state.sort.label());
+        draw_filter_pill(buf, (sox, soy, sow, soh), &sort_label, false, font);
     }
-
-    // Editorial underlined tab filters (Reading, Authors, Series)
-    let reading_active = matches!(state.filter, ShelfFilter::Reading);
-    draw_filter_tab(buf, layout.reading_btn, "Reading", reading_active, font);
-
-    let (ax, ay, aw, ah) = layout.author_btn;
-    let author_active = matches!(state.filter, ShelfFilter::Author(_));
-    let author_label = match &state.filter {
-        ShelfFilter::Author(name) => name.as_str(),
-        _ => "Authors",
-    };
-    draw_filter_tab(buf, (ax, ay, aw, ah), author_label, author_active, font);
-
-    let (srx, sry, srw, srh) = layout.series_btn;
-    let series_active = matches!(state.filter, ShelfFilter::Series(_));
-    let series_label = match &state.filter {
-        ShelfFilter::Series(name) => name.as_str(),
-        _ => "Series",
-    };
-    draw_filter_tab(buf, (srx, sry, srw, srh), series_label, series_active, font);
-
-    // Sort chip (clean architectural frame)
-    let (sox, soy, sow, soh) = layout.sort_btn;
-    let sort_label = format!("Sort: {}", state.sort.label());
-    draw_filter_pill(buf, (sox, soy, sow, soh), &sort_label, false, font);
 
     // Crisp 2px solid black rule below top chrome
     draw_hline(buf, MARGIN_X, TOP_CHROME_H - 2, w - 2 * MARGIN_X, 2, crate::theme::BORDER);
@@ -612,10 +611,10 @@ pub fn render_shelf(
                 let tx = rx;
                 let ty = ry + (rh - thumb_h) / 2;
                 if is_stack {
-                    fill_rect(buf, tx + 6, ty - 5, thumb_w, thumb_h, 238);
-                    stroke_rect(buf, tx + 6, ty - 5, thumb_w, thumb_h, 1, 165);
-                    fill_rect(buf, tx + 3, ty - 2, thumb_w, thumb_h, 246);
-                    stroke_rect(buf, tx + 3, ty - 2, thumb_w, thumb_h, 1, 150);
+                    fill_rect(buf, tx + 6, ty - 5, thumb_w, thumb_h, crate::theme::BG);
+                    stroke_rect(buf, tx + 6, ty - 5, thumb_w, thumb_h, 1, crate::theme::BORDER);
+                    fill_rect(buf, tx + 3, ty - 2, thumb_w, thumb_h, crate::theme::BG);
+                    stroke_rect(buf, tx + 3, ty - 2, thumb_w, thumb_h, 1, crate::theme::BORDER);
                 }
                 let drew_cover = book
                     .cover_bytes
@@ -623,10 +622,10 @@ pub fn render_shelf(
                     .map(|b| draw_cover_image(buf, b, tx, ty, thumb_w, thumb_h))
                     .unwrap_or(false);
                 if !drew_cover {
-                    fill_rounded_rect(buf, tx as f32, ty as f32, thumb_w as f32, thumb_h as f32, 3.0, 240);
+                    fill_rect(buf, tx, ty, thumb_w, thumb_h, crate::theme::BG);
                 }
                 draw_hardcover_spine_crease(buf, tx, ty, thumb_w, thumb_h);
-                stroke_rect(buf, tx, ty, thumb_w, thumb_h, 1, 175);
+                stroke_rect(buf, tx, ty, thumb_w, thumb_h, 2, crate::theme::BORDER);
 
                 // Right-aligned Series Stack pill or progress badge + rating
                 let stack_pill = if is_stack {
@@ -693,7 +692,7 @@ pub fn render_shelf(
                     text_x,
                     ry + rh / 2 - 28,
                     24.0,
-                    14,
+                    crate::theme::INK,
                     Some(text_max_w),
                 );
                 let sub = if is_stack {
@@ -705,25 +704,13 @@ pub fn render_shelf(
                         _ => author,
                     }
                 };
-                draw_ui_text(buf, font, &sub, text_x, ry + rh / 2 + 6, 19.0, 105, Some(text_max_w));
+                draw_ui_text(buf, font, &sub, text_x, ry + rh / 2 + 6, 19.0, crate::theme::INK_MUTED, Some(text_max_w));
 
                 if let Some((label, pw)) = stack_pill {
-                    let ph = 36;
+                    let ph = 38;
                     let px = rx + rw - pw - 6;
                     let py = ry + (rh - ph) / 2;
-                    let pr = (ph as f32) * 0.5;
-                    fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, pr, 238);
-                    stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, pr, 1.5, 184);
-                    draw_ui_text_centered(
-                        buf,
-                        font,
-                        &label,
-                        px + pw / 2,
-                        py + (ph - 18) / 2,
-                        18.0,
-                        22,
-                        Some(pw - 16),
-                    );
+                    crate::theme::draw_button(buf, (px, py, pw, ph), &label, 18.0, false, true, font);
                 } else {
                     if let Some(ref badge) = list_badge {
                         draw_ui_text_right(
@@ -733,7 +720,7 @@ pub fn render_shelf(
                             rx + rw,
                             ry + (rh - 20) / 2,
                             20.0,
-                            75,
+                            crate::theme::INK,
                             None,
                         );
                     }
@@ -759,8 +746,8 @@ pub fn render_shelf(
                     }
                 }
 
-                // Subtle hairline between rows
-                draw_hline(buf, rx, ry + rh - 1, rw, 1, 232);
+                // Crisp high-contrast row separator
+                draw_hline(buf, rx, ry + rh - 1, rw, 1, crate::theme::RULE_SUBTLE);
             }
 
             // Minimalist A–Z vertical quick-jump rail along right margin
@@ -772,14 +759,14 @@ pub fn render_shelf(
                     let ly1 = az_y + ((i + 1) * az_h) / 26;
                     letter_buf[0] = b'A' + (i as u8);
                     let label = std::str::from_utf8(&letter_buf).unwrap_or("A");
-                    draw_ui_text_centered(
+                    draw_ui_text_centered_bold(
                         buf,
                         font,
                         label,
                         az_x + az_w / 2,
                         ly0 + ((ly1 - ly0) - 13) / 2,
                         13.0,
-                        130,
+                        crate::theme::INK_MUTED,
                         None,
                     );
                 }
@@ -938,12 +925,12 @@ pub fn render_shelf(
                             meta_x,
                             author_y,
                             author_sz,
-                            108,
+                            crate::theme::INK_MUTED,
                             Some(author_max_w),
                         );
                     }
                 } else {
-                    draw_ui_text(buf, font, &author, meta_x, author_y, author_sz, 108, Some(meta_w));
+                    draw_ui_text(buf, font, &author, meta_x, author_y, author_sz, crate::theme::INK_MUTED, Some(meta_w));
                 }
 
                 let min_rule_y = author_y + (author_sz as i32) + 10;
@@ -957,11 +944,11 @@ pub fn render_shelf(
                 } else {
                     0.0
                 };
-                // Only draw the reading progress track on books that have been started
+                // Only draw the reading progress track on books that have been started (crisp 1px rail + 4px black fill)
                 if progress_frac > 0.0 {
-                    fill_rounded_rect(buf, meta_x as f32, rule_y as f32, meta_w as f32, 3.0, 1.5, 224);
-                    let filled_w = ((meta_w as f32) * progress_frac).max(10.0).min(meta_w as f32);
-                    fill_rounded_rect(buf, meta_x as f32, rule_y as f32, filled_w, 3.0, 1.5, 20);
+                    draw_hline(buf, meta_x, rule_y + 1, meta_w, 1, crate::theme::BORDER);
+                    let filled_w = ((meta_w as f32) * progress_frac).round().max(8.0).min(meta_w as f32) as i32;
+                    fill_rect(buf, meta_x, rule_y, filled_w, 4, crate::theme::INK);
                 }
             }
         }
@@ -1059,17 +1046,32 @@ fn hit_test_with_rect(
             clamp_rect(layout.back_btn, width, height),
         ));
     }
-    if !state.search_query.is_empty() && in_rect(layout.search_clear_btn, ix, iy) {
-        return Some((
-            ShelfAction::ClearSearch,
-            clamp_rect(layout.search_clear_btn, width, height),
-        ));
-    }
-    if in_rect(layout.search_btn, ix, iy) {
-        return Some((
-            ShelfAction::OpenSearch,
-            clamp_rect(layout.search_btn, width, height),
-        ));
+    let drilled_in = matches!(state.filter, ShelfFilter::Series(_) | ShelfFilter::Author(_));
+    if !drilled_in {
+        if !state.search_query.is_empty() && in_rect(layout.search_clear_btn, ix, iy) {
+            return Some((
+                ShelfAction::ClearSearch,
+                clamp_rect(layout.search_clear_btn, width, height),
+            ));
+        }
+        if in_rect(layout.search_btn, ix, iy) {
+            return Some((
+                ShelfAction::OpenSearch,
+                clamp_rect(layout.search_btn, width, height),
+            ));
+        }
+        if in_rect(layout.reading_btn, ix, iy) {
+            return Some((
+                ShelfAction::ToggleReadingFilter,
+                clamp_rect(layout.reading_btn, width, height),
+            ));
+        }
+        if in_rect(layout.author_btn, ix, iy) {
+            return Some((
+                ShelfAction::OpenAuthorFilter,
+                clamp_rect(layout.author_btn, width, height),
+            ));
+        }
     }
     if in_rect(layout.stats_btn, ix, iy) {
         return Some((
@@ -1089,23 +1091,13 @@ fn hit_test_with_rect(
             clamp_rect(layout.settings_btn, width, height),
         ));
     }
-    if in_rect(layout.reading_btn, ix, iy) {
-        return Some((
-            ShelfAction::ToggleReadingFilter,
-            clamp_rect(layout.reading_btn, width, height),
-        ));
-    }
-    if in_rect(layout.author_btn, ix, iy) {
-        return Some((
-            ShelfAction::OpenAuthorFilter,
-            clamp_rect(layout.author_btn, width, height),
-        ));
-    }
     if in_rect(layout.series_btn, ix, iy) {
-        return Some((
-            ShelfAction::OpenSeriesFilter,
-            clamp_rect(layout.series_btn, width, height),
-        ));
+        let action = if matches!(state.filter, ShelfFilter::Author(_)) {
+            ShelfAction::OpenAuthorFilter
+        } else {
+            ShelfAction::OpenSeriesFilter
+        };
+        return Some((action, clamp_rect(layout.series_btn, width, height)));
     }
     if in_rect(layout.sort_btn, ix, iy) {
         return Some((

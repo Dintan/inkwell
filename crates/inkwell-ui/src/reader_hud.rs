@@ -466,19 +466,19 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         format!("{}%", state.battery_percent)
     };
     let est_str = match state.est_chapter_minutes {
-        Some(m) if m >= 60 => format!("~{}h {}m left · ", m / 60, m % 60),
-        Some(m) if m > 0 => format!("~{}m left · ", m),
+        Some(m) if m >= 60 => format!("~{}h {}m · ", m / 60, m % 60),
+        Some(m) if m > 0 => format!("~{}m · ", m),
         _ => String::new(),
     };
     let meta_right = if !state.clock_text.is_empty() {
         format!(
-            "Ch {}/{} · {}{}% · {} · {}",
-            page_num, pages, est_str, state.book_percent, state.clock_text, bat_str
+            "p. {}/{} · Ch {}/{} · {}{}% · {} · {}",
+            book_page, book_pages, page_num, pages, est_str, state.book_percent, state.clock_text, bat_str
         )
     } else {
         format!(
-            "Ch {}/{} · {}Book {}/{} · {}% · {}",
-            page_num, pages, est_str, book_page, book_pages, state.book_percent, bat_str
+            "p. {}/{} · Ch {}/{} · {}{}% · {}",
+            book_page, book_pages, page_num, pages, est_str, state.book_percent, bat_str
         )
     };
     let meta_right_w = crate::draw::measure_ui_text(font, &meta_right, 20.0);

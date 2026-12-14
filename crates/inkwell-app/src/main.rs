@@ -2025,7 +2025,9 @@ impl AppState {
                         .round()
                         .max(1.0) as u32
                 };
-                Some(format!("~{mins}m left in ch"))
+                Some(format!(
+                    "Page {page_in_book} / {pages_in_book} · ~{mins}m left in ch"
+                ))
             }
             2 => {
                 let rem_pages = pages_in_book.saturating_sub(page_in_book);
@@ -2034,9 +2036,13 @@ impl AppState {
                 let h = total_mins / 60;
                 let m = total_mins % 60;
                 if h > 0 {
-                    Some(format!("~{h}h {m}m left in book"))
+                    Some(format!(
+                        "Page {page_in_book} / {pages_in_book} · ~{h}h {m}m left in book"
+                    ))
                 } else {
-                    Some(format!("~{m}m left in book"))
+                    Some(format!(
+                        "Page {page_in_book} / {pages_in_book} · ~{m}m left in book"
+                    ))
                 }
             }
             _ => Some(String::new()),
