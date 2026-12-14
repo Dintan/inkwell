@@ -279,10 +279,11 @@ fn compute_layout(width: u32, height: u32, grid: ShelfGrid, list_rows: usize) ->
     let prev_btn = (MARGIN_X, nav_y, nav_w, nav_h);
     let next_btn = (w - MARGIN_X - nav_w, nav_y, nav_w, nav_h);
 
-    let lr_w = 88;
-    let lr_h = 118;
+    // Vertically and horizontally centered Last-Read cover inside the footer dock
+    let lr_w = 64;
+    let lr_h = 86;
     let lr_x = (w - lr_w) / 2;
-    let lr_y = h - lr_h - 10;
+    let lr_y = h - FOOTER_H + (FOOTER_H - lr_h) / 2;
     let last_read_btn = (lr_x, lr_y, lr_w, lr_h);
 
     ShelfLayout {
@@ -992,22 +993,36 @@ fn render_footer(
     // Clean white dock + crisp 2px solid black rule
     draw_hline(buf, MARGIN_X, footer_top, w - 2 * MARGIN_X, 2, crate::theme::BORDER);
 
+    let (px, py, pw, ph) = layout.prev_btn;
+    let (nx, _, _, _) = layout.next_btn;
+    let (lx, ly, lw, lh) = layout.last_read_btn;
+
     if total_pages > 1 {
-        let (px, py, pw, ph) = layout.prev_btn;
         crate::theme::draw_nav_button(buf, layout.prev_btn, "Prev", false, page > 0, font);
-
-        // Page indicator between Prev button and Last-Read cover
-        let page_str = format!("Page {} of {}", page + 1, total_pages);
-        let page_cx = (px + pw + layout.last_read_btn.0) / 2;
-        draw_ui_text_centered_bold(buf, font, &page_str, page_cx, py + (ph - 21) / 2, 21.0, crate::theme::INK, None);
-
         crate::theme::draw_nav_button(buf, layout.next_btn, "Next", true, page + 1 < total_pages, font);
+
+        // Dynamically center `Page X of Y`: exact center `w/2` when no cover is shown,
+        // or balanced in the left gap when the Last-Read cover occupies the center.
+        let page_str = format!("Page {} of {}", page + 1, total_pages);
+        let page_cx = if last_read.is_some() {
+            (px + pw + lx) / 2
+        } else {
+            w / 2
+        };
+        draw_ui_text_centered_bold(
+            buf,
+            font,
+            &page_str,
+            page_cx,
+            py + (ph - 21) / 2,
+            21.0,
+            crate::theme::INK,
+            None,
+        );
     }
 
-    // Last-Read Book Cover centered on the bottom dock (crisp white halo + 2px black border, zero shadow)
+    // Last-Read Book Cover centered cleanly inside the bottom dock (zero divider notch, zero shadow)
     if let Some(book) = last_read {
-        let (lx, ly, lw, lh) = layout.last_read_btn;
-        fill_rect(buf, lx - 6, ly - 6, lw + 12, lh + 12, crate::theme::BG);
         let drew = book
             .cover_bytes
             .as_deref()
@@ -1015,10 +1030,32 @@ fn render_footer(
             .unwrap_or(false);
         if !drew {
             fill_rect(buf, lx, ly, lw, lh, crate::theme::INK);
-            draw_ui_text_centered_bold(buf, font, "Read", lx + lw / 2, ly + lh / 2 - 11, 20.0, crate::theme::BG, None);
+            draw_ui_text_centered_bold(buf, font, "Read", lx + lw / 2, ly + lh / 2 - 9, 17.0, crate::theme::BG, None);
         }
         draw_hardcover_spine_crease(buf, lx, ly, lw, lh);
         stroke_rect(buf, lx, ly, lw, lh, 2, crate::theme::BORDER);
+
+        // When pagination is visible on the left, balance the right gap with a subtle reading status label
+        if total_pages > 1 {
+            let right_cx = (lx + lw + nx) / 2;
+            let resume_label = if book.finished {
+                "Finished".to_string()
+            } else if book.progress_percent > 0 {
+                format!("Continue · {}%", book.progress_percent.min(100))
+            } else {
+                "Continue".to_string()
+            };
+            draw_ui_text_centered(
+                buf,
+                font,
+                &resume_label,
+                right_cx,
+                py + (ph - 19) / 2,
+                19.0,
+                crate::theme::INK_MUTED,
+                Some((nx - (lx + lw) - 16).max(60)),
+            );
+        }
     }
 }
 
