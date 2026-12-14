@@ -312,10 +312,16 @@ fn shape_with_face(
     let mut glyphs = Vec::with_capacity(infos.len());
     let mut total_w = 0.0_f32;
 
+    let effective_ls = if small_caps && letter_spacing_px == 0.0 {
+        font_size_px * 0.045
+    } else {
+        letter_spacing_px
+    };
+
     for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
         let mut x_adv = pos.x_advance as f32 * scale;
-        if letter_spacing_px != 0.0 && i + 1 < infos.len() {
-            x_adv += letter_spacing_px;
+        if effective_ls != 0.0 && i + 1 < infos.len() {
+            x_adv += effective_ls;
         }
         let x_off = pos.x_offset as f32 * scale;
         let y_off = pos.y_offset as f32 * scale;

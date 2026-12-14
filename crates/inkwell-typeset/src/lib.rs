@@ -325,6 +325,7 @@ pub fn paginate_chapter(
     };
 
     let mut after_heading = false;
+    let mut after_visual_break = false;
     let mut seen_heading = false;
     let mut chapter_opening_consumed = false;
     let body_h = (content_bottom - content_top).max(1.0);
@@ -333,6 +334,7 @@ pub fn paginate_chapter(
         match block {
             Block::Heading { style, spans, .. } => {
                 after_heading = true;
+                after_visual_break = true;
                 seen_heading = true;
                 let at_chapter_page0_top = pages.is_empty()
                     && cur_col == 0
@@ -441,7 +443,9 @@ pub fn paginate_chapter(
 
             Block::Paragraph { style, spans } => {
                 let is_opening_para = after_heading;
+                let suppress_first_indent = after_visual_break;
                 after_heading = false;
+                after_visual_break = false;
 
                 // Treat short centered scene-break paragraphs (e.g. "* * *", "***", "---", "* * * *")
                 // as a crisp fine-press fleuron ornament rather than raw asterisks/dashes.
@@ -450,6 +454,7 @@ pub fn paginate_chapter(
                 {
                     let combined: String = spans.iter().map(|s| s.text.as_str()).collect();
                     if is_scene_break_marker(combined.trim()) {
+                        after_visual_break = true;
                         let gap = base_line_h * 0.75;
                         let eff_bottom = content_bottom - page_fn.reserved_h;
                         if cursor_y + gap * 2.0 + base_line_h * 0.9 > eff_bottom
@@ -480,6 +485,19 @@ pub fn paginate_chapter(
                     && !is_blockquote
                     && matches!(style.align, TextAlign::Justify | TextAlign::Left)
                     && style.font_size_em >= 0.85;
+                // Standard Ebooks Manual of Style: any prose paragraph immediately following
+                // a heading, scene break, horizontal rule, or illustration must be flush-left.
+                let mut adjusted_style = None;
+                let style: &BlockStyle = if suppress_first_indent
+                    && is_regular_prose
+                    && style.text_indent_em > 0.0
+                {
+                    let mut s = style.clone();
+                    s.text_indent_em = 0.0;
+                    adjusted_style.insert(s)
+                } else {
+                    style
+                };
                 let is_chapter_opening =
                     seen_heading && !chapter_opening_consumed && is_regular_prose;
                 if is_chapter_opening {
@@ -789,6 +807,7 @@ pub fn paginate_chapter(
 
             Block::SceneBreak { symbol } => {
                 after_heading = false;
+                after_visual_break = true;
                 let trimmed = symbol.trim();
                 if trimmed.is_empty() || is_scene_break_marker(trimmed) {
                     let gap = base_line_h * 0.75;
@@ -889,6 +908,7 @@ pub fn paginate_chapter(
 
             Block::Rule => {
                 after_heading = false;
+                after_visual_break = true;
                 let gap = base_line_h * 0.65;
                 let eff_bottom = content_bottom - page_fn.reserved_h;
                 if cursor_y + gap * 2.0 + 10.0 > eff_bottom && cursor_y > content_top + 1.0 {
@@ -912,6 +932,7 @@ pub fn paginate_chapter(
 
             Block::Image { bytes, .. } => {
                 after_heading = false;
+                after_visual_break = true;
                 if let Ok(img) = image::load_from_memory(bytes) {
                     let img_w = img.width().max(1) as f32;
                     let img_h = img.height().max(1) as f32;
@@ -1457,6 +1478,96 @@ fn right_protrusion_em(ch: char) -> f32 {
 
 /// Build Knuth-Plass items for a text block, break into optimal lines, apply Hermann Zapf `hz`
 /// micro-scaling and optical margin alignment, and position glyph runs.
+/// Standard Ebooks Manual of Style micro-typography pass:
+/// - Converts straight quotes (`"`, `'`) into typographer's curly quotes (`“ ”`, `‘ ’`)
+/// - Converts `...` into true ellipsis (`…`) and `--` / `---` into em-dash (`—`)
+/// - Inserts a hair space (`U+200A`) between adjacent quotation marks (`“‘`, `’”`, `‘“`, `”’`)
+/// Zero-allocation fast path when the input is already typographically clean.
+fn normalize_book_typography(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('"')
+        && !text.contains('\'')
+        && !text.contains("--")
+        && !text.contains("...")
+        && !text.contains("“‘")
+        && !text.contains("’”")
+        && !text.contains("‘“")
+        && !text.contains("”’")
+    {
+        return std::borrow::Cow::Borrowed(text);
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut i = 0;
+    let mut prev: Option<char> = None;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
+
+        // Ellipsis: ... -> …
+        if ch == '.' && next == Some('.') && chars.get(i + 2).copied() == Some('.') {
+            out.push('\u{2026}');
+            prev = Some('\u{2026}');
+            i += 3;
+            continue;
+        }
+
+        // Em-dash: --- or -- -> —
+        if ch == '-' && next == Some('-') {
+            let step = if chars.get(i + 2).copied() == Some('-') { 3 } else { 2 };
+            out.push('\u{2014}');
+            prev = Some('\u{2014}');
+            i += step;
+            continue;
+        }
+
+        let is_open_ctx = matches!(
+            prev,
+            None | Some(' ' | '\t' | '\n' | '\r' | '\u{00A0}' | '(' | '[' | '{' | '\u{2014}' | '\u{2013}' | '-' | '\u{201C}' | '\u{2018}')
+        );
+
+        let emitted = match ch {
+            '"' => {
+                if is_open_ctx {
+                    '\u{201C}'
+                } else {
+                    '\u{201D}'
+                }
+            }
+            '\'' => {
+                // Keep apostrophe for leading-decade forms like '90s or '84
+                if is_open_ctx && !next.map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                    '\u{2018}'
+                } else {
+                    '\u{2019}'
+                }
+            }
+            other => other,
+        };
+
+        // Standard Ebooks rule: separate adjacent quotation marks with a hair space (U+200A)
+        if let Some(p) = prev {
+            let adjacent_quotes = matches!(
+                (p, emitted),
+                ('\u{201C}', '\u{2018}')
+                    | ('\u{2019}', '\u{201D}')
+                    | ('\u{2018}', '\u{201C}')
+                    | ('\u{201D}', '\u{2019}')
+            );
+            if adjacent_quotes {
+                out.push('\u{200A}');
+            }
+        }
+
+        out.push(emitted);
+        prev = Some(emitted);
+        i += 1;
+    }
+
+    std::borrow::Cow::Owned(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_text_block<'a>(
     spans: &[StyledSpan],
@@ -1550,8 +1661,12 @@ fn layout_text_block<'a>(
 
         let native_smcp = span.small_caps && !span.uppercase && font_has_small_caps(font_bytes);
 
+        // Standard Ebooks micro-typography pass: curly quotes, true ellipses, em-dashes,
+        // and hair-spaced adjacent quotation marks (zero-alloc fast path when already clean).
+        let normalized_text = normalize_book_typography(&span.text);
+
         // Handle explicit `\n` line breaks inside spans
-        let sub_lines: Vec<&str> = span.text.split('\n').collect();
+        let sub_lines: Vec<&str> = normalized_text.split('\n').collect();
         for (sub_idx, sub) in sub_lines.iter().enumerate() {
             if sub_idx > 0 {
                 // Forced break from `<br>`
@@ -2858,5 +2973,18 @@ mod tests {
             let expected_right = 1072.0 - 72.0 - 1.5 * settings.font_size_px;
             assert!((m_end - expected_right).abs() < 2.5, "attribution '{attr}' should right-align");
         }
+    }
+
+    #[test]
+    fn standard_ebooks_smart_typography_and_break_indent() {
+        assert_eq!(
+            normalize_book_typography("\"Wait--don't go...\" she said, \"'Truly?'\" in the '90s."),
+            "“Wait—don’t go…” she said, “\u{200A}‘Truly?’\u{200A}” in the ’90s."
+        );
+        // Zero-allocation fast path when already clean
+        assert!(matches!(
+            normalize_book_typography("Clean prose with no straight quotes."),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 }

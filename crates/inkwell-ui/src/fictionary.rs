@@ -1,9 +1,9 @@
-//! Auto-Switching SQLite FTS5 Fictionary Lookup and Brutalist × Bauhaus dictionary card.
+//! Auto-Switching SQLite FTS5 Fictionary Lookup and Modern Editorial Monograph lookup/footnote cards.
 
 use crate::draw::{
     draw_bauhaus_close_icon, draw_hline, draw_ui_text, draw_ui_text_bold, draw_ui_text_centered,
-    draw_ui_text_right, draw_vline, fill_rect, fill_rounded_rect, measure_ui_text, stroke_rect,
-    stroke_rounded_rect, wrap_ui_text, UiFont,
+    draw_ui_text_right, fill_rounded_rect, measure_ui_text, stroke_rounded_rect, wrap_ui_text,
+    UiFont,
 };
 use anyhow::{Context, Result};
 use inkwell_core::GrayBuffer;
@@ -199,7 +199,7 @@ fn build_fts_query(term: &str) -> String {
     format!("term:\"{safe}\"* OR \"{safe}\"")
 }
 
-/// Render a crisp 0px Brutalist × Bauhaus Fictionary lookup card at the bottom of the screen.
+/// Render a Modern Editorial Monograph Fictionary lookup card at the bottom of the screen.
 pub fn render_fictionary_card(
     buf: &mut GrayBuffer,
     entry: &FictionaryEntry,
@@ -210,91 +210,19 @@ pub fn render_fictionary_card(
     let card_x = CARD_MARGIN_X;
     let card_w = w - 2 * CARD_MARGIN_X;
     let card_y = h - CARD_MARGIN_BOTTOM - CARD_H;
-    let header_h = 58;
+    let header_h = 60;
+    let radius = 18.0;
 
-    // 0px sharp card background + 2px solid black border (3px top accent bar)
-    fill_rect(buf, card_x, card_y, card_w, CARD_H, 255);
-    stroke_rect(buf, card_x, card_y, card_w, CARD_H, 2, 0);
-    draw_hline(buf, card_x, card_y, card_w, 3, 0);
-
-    // Header bottom 2px hairline
-    draw_hline(buf, card_x, card_y + header_h, card_w, 2, 0);
-
-    // Close cell in top-right (58x58 with crisp vector ×)
-    let close_x = card_x + card_w - header_h;
-    draw_vline(buf, close_x, card_y, header_h, 2, 0);
-    draw_bauhaus_close_icon(
+    // Soft floating shadow + crisp rounded paper card
+    fill_rounded_rect(
         buf,
-        (close_x + header_h / 2) as f32,
-        (card_y + header_h / 2) as f32,
-        11.0,
-        2.4,
-        0,
+        (card_x + 2) as f32,
+        (card_y + 4) as f32,
+        card_w as f32,
+        CARD_H as f32,
+        radius,
+        228,
     );
-
-    let inner_x = card_x + 24;
-    let inner_w = card_w - 48;
-
-    // Optional solid-black inverted series tag
-    let mut term_max_w = close_x - inner_x - 16;
-    if let Some(series) = &entry.series {
-        let series_upper = series.to_uppercase();
-        let badge_w = (measure_ui_text(font, &series_upper, 17.0) + 24).min(260);
-        let badge_h = 30;
-        let badge_x = close_x - 14 - badge_w;
-        let badge_y = card_y + (header_h - badge_h) / 2;
-        fill_rect(buf, badge_x, badge_y, badge_w, badge_h, 0);
-        draw_ui_text_centered(
-            buf,
-            font,
-            &series_upper,
-            badge_x + badge_w / 2,
-            badge_y + 6,
-            17.0,
-            255,
-            Some(badge_w - 14),
-        );
-        term_max_w = (badge_x - inner_x - 16).max(80);
-    }
-
-    // Term title (uppercase)
-    draw_ui_text(
-        buf,
-        font,
-        &entry.term.to_uppercase(),
-        inner_x,
-        card_y + 18,
-        23.0,
-        0,
-        Some(term_max_w),
-    );
-
-    // Wrapped definition (up to 5 lines)
-    let lines = wrap_ui_text(font, &entry.definition, 21.0, inner_w, 5);
-    let mut ly = card_y + header_h + 20;
-    for line in &lines {
-        draw_ui_text(buf, font, line, inner_x, ly, 21.0, 24, Some(inner_w));
-        ly += 33;
-    }
-}
-
-/// Render a crisp top-rounded bottom footnote popup card with wrapped body text and dismiss hint.
-/// Uses the same bounding geometry as `render_fictionary_card`, so `hit_test_dismiss` applies directly.
-pub fn render_footnote_card(
-    buf: &mut GrayBuffer,
-    title: &str,
-    body: &str,
-    font: Option<&UiFont>,
-) {
-    let w = buf.width as i32;
-    let h = buf.height as i32;
-    let card_x = CARD_MARGIN_X;
-    let card_w = w - 2 * CARD_MARGIN_X;
-    let card_y = h - CARD_MARGIN_BOTTOM - CARD_H;
-    let header_h = 56;
-    let radius = 20.0;
-
-    // Soft rounded paper card + crisp border
     fill_rounded_rect(
         buf,
         card_x as f32,
@@ -311,21 +239,174 @@ pub fn render_footnote_card(
         card_w as f32,
         CARD_H as f32,
         radius,
-        2.0,
-        140,
+        1.5,
+        176,
     );
 
-    // Subtle header divider
-    draw_hline(buf, card_x + 20, card_y + header_h, card_w - 40, 1, 220);
+    // Subtle left ink accent bar in header
+    fill_rounded_rect(
+        buf,
+        (card_x + 18) as f32,
+        (card_y + 16) as f32,
+        4.0,
+        28.0,
+        2.0,
+        18,
+    );
 
-    // Close icon on top-right
-    let close_cx = (card_x + card_w - header_h / 2) as f32;
-    let close_cy = (card_y + header_h / 2) as f32;
-    draw_bauhaus_close_icon(buf, close_cx, close_cy, 10.0, 2.4, 40);
+    // Whisper header divider
+    draw_hline(buf, card_x + 20, card_y + header_h, card_w - 40, 1, 224);
 
-    let inner_x = card_x + 24;
-    let inner_w = card_w - 48;
-    let title_max_w = (card_w - header_h - 36).max(80);
+    // Rounded-square × close button in top-right
+    let close_sz = 40;
+    let close_x = card_x + card_w - 14 - close_sz;
+    let close_y = card_y + (header_h - close_sz) / 2;
+    fill_rounded_rect(buf, close_x as f32, close_y as f32, close_sz as f32, close_sz as f32, 10.0, 246);
+    stroke_rounded_rect(buf, close_x as f32, close_y as f32, close_sz as f32, close_sz as f32, 10.0, 1.2, 206);
+    draw_bauhaus_close_icon(
+        buf,
+        (close_x + close_sz / 2) as f32,
+        (close_y + close_sz / 2) as f32,
+        8.5,
+        2.2,
+        28,
+    );
+
+    let inner_x = card_x + 32;
+    let inner_w = card_w - 64;
+
+    // Optional architectural series tag badge
+    let mut term_max_w = close_x - inner_x - 16;
+    if let Some(series) = &entry.series {
+        let badge_w = (measure_ui_text(font, series, 17.0) + 24).min(260);
+        let badge_h = 30;
+        let badge_x = close_x - 12 - badge_w;
+        let badge_y = card_y + (header_h - badge_h) / 2;
+        fill_rounded_rect(buf, badge_x as f32, badge_y as f32, badge_w as f32, badge_h as f32, 8.0, 242);
+        stroke_rounded_rect(buf, badge_x as f32, badge_y as f32, badge_w as f32, badge_h as f32, 8.0, 1.0, 204);
+        draw_ui_text_centered(
+            buf,
+            font,
+            series,
+            badge_x + badge_w / 2,
+            badge_y + 6,
+            17.0,
+            40,
+            Some(badge_w - 14),
+        );
+        term_max_w = (badge_x - inner_x - 16).max(80);
+    }
+
+    // Sentence-case bold term title
+    draw_ui_text_bold(
+        buf,
+        font,
+        &entry.term,
+        inner_x,
+        card_y + 18,
+        24.0,
+        14,
+        Some(term_max_w),
+    );
+
+    // Wrapped definition (up to 4 lines) + quiet dismiss hint
+    let lines = wrap_ui_text(font, &entry.definition, 21.0, inner_w, 4);
+    let mut ly = card_y + header_h + 18;
+    for line in &lines {
+        draw_ui_text(buf, font, line, inner_x, ly, 21.0, 28, Some(inner_w));
+        ly += 33;
+    }
+
+    draw_ui_text_right(
+        buf,
+        font,
+        "Tap outside to dismiss",
+        card_x + card_w - 24,
+        card_y + CARD_H - 28,
+        15.5,
+        122,
+        None,
+    );
+}
+
+/// Render a Modern Editorial Monograph bottom footnote popup card with wrapped body text and dismiss hint.
+/// Uses the same bounding geometry as `render_fictionary_card`, so `hit_test_dismiss` applies directly.
+pub fn render_footnote_card(
+    buf: &mut GrayBuffer,
+    title: &str,
+    body: &str,
+    font: Option<&UiFont>,
+) {
+    let w = buf.width as i32;
+    let h = buf.height as i32;
+    let card_x = CARD_MARGIN_X;
+    let card_w = w - 2 * CARD_MARGIN_X;
+    let card_y = h - CARD_MARGIN_BOTTOM - CARD_H;
+    let header_h = 60;
+    let radius = 18.0;
+
+    // Soft floating shadow + rounded paper card
+    fill_rounded_rect(
+        buf,
+        (card_x + 2) as f32,
+        (card_y + 4) as f32,
+        card_w as f32,
+        CARD_H as f32,
+        radius,
+        228,
+    );
+    fill_rounded_rect(
+        buf,
+        card_x as f32,
+        card_y as f32,
+        card_w as f32,
+        CARD_H as f32,
+        radius,
+        255,
+    );
+    stroke_rounded_rect(
+        buf,
+        card_x as f32,
+        card_y as f32,
+        card_w as f32,
+        CARD_H as f32,
+        radius,
+        1.5,
+        176,
+    );
+
+    // Subtle left ink accent bar in header
+    fill_rounded_rect(
+        buf,
+        (card_x + 18) as f32,
+        (card_y + 16) as f32,
+        4.0,
+        28.0,
+        2.0,
+        18,
+    );
+
+    // Whisper header divider
+    draw_hline(buf, card_x + 20, card_y + header_h, card_w - 40, 1, 224);
+
+    // Rounded-square × close button
+    let close_sz = 40;
+    let close_x = card_x + card_w - 14 - close_sz;
+    let close_y = card_y + (header_h - close_sz) / 2;
+    fill_rounded_rect(buf, close_x as f32, close_y as f32, close_sz as f32, close_sz as f32, 10.0, 246);
+    stroke_rounded_rect(buf, close_x as f32, close_y as f32, close_sz as f32, close_sz as f32, 10.0, 1.2, 206);
+    draw_bauhaus_close_icon(
+        buf,
+        (close_x + close_sz / 2) as f32,
+        (close_y + close_sz / 2) as f32,
+        8.5,
+        2.2,
+        28,
+    );
+
+    let inner_x = card_x + 32;
+    let inner_w = card_w - 64;
+    let title_max_w = (close_x - inner_x - 16).max(80);
     let display_title = if title.trim().is_empty() {
         "Footnote"
     } else {
@@ -336,15 +417,15 @@ pub fn render_footnote_card(
         font,
         display_title,
         inner_x,
-        card_y + (header_h - 22) / 2,
-        22.0,
-        16,
+        card_y + (header_h - 23) / 2,
+        23.0,
+        14,
         Some(title_max_w),
     );
 
     // Wrapped footnote body (up to 4 lines)
     let lines = wrap_ui_text(font, body.trim(), 21.0, inner_w, 4);
-    let mut ly = card_y + header_h + 16;
+    let mut ly = card_y + header_h + 18;
     for line in &lines {
         draw_ui_text(buf, font, line, inner_x, ly, 21.0, 28, Some(inner_w));
         ly += 33;
@@ -356,9 +437,9 @@ pub fn render_footnote_card(
         font,
         "Tap outside to dismiss",
         card_x + card_w - 24,
-        card_y + CARD_H - 30,
-        16.0,
-        118,
+        card_y + CARD_H - 28,
+        15.5,
+        122,
         None,
     );
 }

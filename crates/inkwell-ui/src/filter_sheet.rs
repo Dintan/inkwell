@@ -2,7 +2,7 @@
 
 use crate::draw::{
     clamp_rect, draw_bauhaus_close_icon, draw_chevron_icon, draw_hline, draw_search_icon,
-    draw_ui_text, draw_ui_text_centered, draw_ui_text_right, fill_rounded_rect,
+    draw_ui_text, draw_ui_text_bold, draw_ui_text_centered, draw_ui_text_right, fill_rounded_rect,
     fill_top_rounded_rect, stroke_rounded_rect, stroke_top_rounded_rect, UiFont,
 };
 use inkwell_core::{GrayBuffer, Rect};
@@ -10,7 +10,7 @@ use inkwell_core::{GrayBuffer, Rect};
 pub const FILTER_ROWS_PER_PAGE: usize = 8;
 
 const MARGIN_X: i32 = 40;
-const SHEET_RADIUS: f32 = 28.0;
+const SHEET_RADIUS: f32 = 24.0;
 const HEADER_H: i32 = 104;
 const SEARCH_ROW_H: i32 = 74;
 const FOOTER_H: i32 = 100;
@@ -113,26 +113,26 @@ pub fn render_filter_sheet(
     let l = compute_layout(buf.width, buf.height);
 
     fill_top_rounded_rect(buf, 0.0, l.sheet_top as f32, w as f32, (h - l.sheet_top) as f32, SHEET_RADIUS, 255);
-    stroke_top_rounded_rect(buf, 0.0, l.sheet_top as f32, w as f32, (h - l.sheet_top) as f32, SHEET_RADIUS, 2.0, 170);
+    stroke_top_rounded_rect(buf, 0.0, l.sheet_top as f32, w as f32, (h - l.sheet_top) as f32, SHEET_RADIUS, 1.5, 184);
 
-    // Drag handle pill
-    let handle_w = 76;
+    // Subtle grab bar
+    let handle_w = 64;
     fill_rounded_rect(
         buf,
         ((w - handle_w) / 2) as f32,
-        (l.sheet_top + 13) as f32,
+        (l.sheet_top + 12) as f32,
         handle_w as f32,
-        6.0,
-        3.0,
-        205,
+        5.0,
+        2.5,
+        210,
     );
 
     // Title
     let title = match kind {
-        FilterKind::Author => format!("Authors ({})", options.len()),
-        FilterKind::Series => format!("Series ({})", options.len()),
+        FilterKind::Author => format!("Authors · {}", options.len()),
+        FilterKind::Series => format!("Series · {}", options.len()),
     };
-    draw_ui_text(
+    draw_ui_text_bold(
         buf,
         font,
         &title,
@@ -143,31 +143,31 @@ pub fn render_filter_sheet(
         Some(l.all_btn.0 - MARGIN_X - 16),
     );
 
-    // All Books pill
+    // All Books architectural button
     let (ax, ay, aw, ah) = l.all_btn;
-    let ar = (ah as f32) * 0.5;
+    let ar = 10.0;
     if active_value.is_none() {
         fill_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, ar, 18);
         draw_ui_text_centered(buf, font, "All Books", ax + aw / 2, ay + (ah - 22) / 2, 22.0, 255, None);
     } else {
-        fill_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, ar, 238);
-        stroke_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, ar, 1.5, 184);
+        fill_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, ar, 246);
+        stroke_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, ar, 1.2, 204);
         draw_ui_text_centered(buf, font, "All Books", ax + aw / 2, ay + (ah - 22) / 2, 22.0, 24, None);
     }
 
-    // Circular close button
+    // Rounded-square × close button
     let (cx, cy, cw, ch) = l.close_btn;
-    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, (ch as f32) * 0.5, 238);
-    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, (ch as f32) * 0.5, 1.5, 184);
-    draw_bauhaus_close_icon(buf, (cx + cw / 2) as f32, (cy + ch / 2) as f32, 11.0, 2.6, 28);
+    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 12.0, 246);
+    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 12.0, 1.2, 204);
+    draw_bauhaus_close_icon(buf, (cx + cw / 2) as f32, (cy + ch / 2) as f32, 10.5, 2.4, 28);
 
-    // Search bar pill inside picker
+    // Recessed architectural search bar
     let (sx, sy, sw, sh) = l.search_btn;
-    let sr = (sh as f32) * 0.5;
+    let sr = 10.0;
     if search_query.is_empty() {
-        fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, 238);
-        stroke_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, 1.5, 184);
-        draw_search_icon(buf, (sx + 28) as f32, (sy + sh / 2) as f32, 9.5, 95);
+        fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, 246);
+        stroke_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, 1.2, 206);
+        draw_search_icon(buf, (sx + 26) as f32, (sy + sh / 2) as f32, 9.5, 95);
         let placeholder = match kind {
             FilterKind::Author => "Search authors...",
             FilterKind::Series => "Search series...",
@@ -176,7 +176,7 @@ pub fn render_filter_sheet(
             buf,
             font,
             placeholder,
-            sx + 52,
+            sx + 50,
             sy + (sh - 22) / 2,
             22.0,
             110,
@@ -184,12 +184,12 @@ pub fn render_filter_sheet(
         );
     } else {
         fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, sr, 18);
-        draw_search_icon(buf, (sx + 28) as f32, (sy + sh / 2) as f32, 9.5, 255);
+        draw_search_icon(buf, (sx + 26) as f32, (sy + sh / 2) as f32, 9.5, 255);
         draw_ui_text(
             buf,
             font,
             search_query,
-            sx + 52,
+            sx + 50,
             sy + (sh - 22) / 2,
             22.0,
             255,
@@ -219,59 +219,72 @@ pub fn render_filter_sheet(
             if selected {
                 fill_rounded_rect(
                     buf,
-                    (MARGIN_X - 16) as f32,
+                    (MARGIN_X - 12) as f32,
                     (ry + 6) as f32,
-                    (w - 2 * MARGIN_X + 32) as f32,
+                    (w - 2 * MARGIN_X + 24) as f32,
                     (l.row_h - 12) as f32,
-                    16.0,
+                    10.0,
+                    240,
+                );
+                fill_rounded_rect(
+                    buf,
+                    (MARGIN_X - 12) as f32,
+                    (ry + 16) as f32,
+                    4.0,
+                    (l.row_h - 32).max(16) as f32,
+                    2.0,
                     18,
                 );
             }
 
-            let fg = if selected { 255u8 } else { 18u8 };
-            let count_fg = if selected { 225u8 } else { 105u8 };
-            let ty = ry + (l.row_h - 26) / 2;
+            let fg = if selected { 14u8 } else { 22u8 };
+            let count_fg = if selected { 36u8 } else { 108u8 };
+            let ty = ry + (l.row_h - 25) / 2;
             let max_label_w = w - 2 * MARGIN_X - 100;
-            draw_ui_text(buf, font, &opt.label, MARGIN_X, ty, 26.0, fg, Some(max_label_w));
-            draw_ui_text_right(buf, font, &format!("{}", opt.count), w - MARGIN_X, ty + 2, 23.0, count_fg, None);
+            if selected {
+                draw_ui_text_bold(buf, font, &opt.label, MARGIN_X + 6, ty, 25.0, fg, Some(max_label_w));
+            } else {
+                draw_ui_text(buf, font, &opt.label, MARGIN_X + 6, ty, 25.0, fg, Some(max_label_w));
+            }
+            draw_ui_text_right(buf, font, &format!("{}", opt.count), w - MARGIN_X - 4, ty + 2, 22.0, count_fg, None);
 
             if !selected {
-                draw_hline(buf, MARGIN_X, ry + l.row_h - 1, w - 2 * MARGIN_X, 1, 234);
+                draw_hline(buf, MARGIN_X, ry + l.row_h - 1, w - 2 * MARGIN_X, 1, 236);
             }
         }
     }
 
-    // Footer pill navigation
+    // Footer architectural navigation
     let footer_top = h - FOOTER_H;
     draw_hline(buf, MARGIN_X, footer_top, w - 2 * MARGIN_X, 1, 228);
 
     let (px, py, pw, ph) = l.prev_btn;
-    let r = (ph as f32) * 0.5;
+    let r = 10.0;
     let has_prev = page > 0;
-    fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, if has_prev { 238 } else { 248 });
-    stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, 1.5, if has_prev { 184 } else { 228 });
-    let prev_ink = if has_prev { 22 } else { 180 };
-    draw_chevron_icon(buf, (px + 34) as f32, (py + ph / 2) as f32, 9.0, false, prev_ink);
-    draw_ui_text_centered(buf, font, "Prev", px + pw / 2 + 10, py + (ph - 23) / 2, 23.0, prev_ink, None);
+    fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, if has_prev { 246 } else { 252 });
+    stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, 1.2, if has_prev { 204 } else { 232 });
+    let prev_ink = if has_prev { 22 } else { 184 };
+    draw_chevron_icon(buf, (px + 30) as f32, (py + ph / 2) as f32, 8.5, false, prev_ink);
+    draw_ui_text_centered(buf, font, "Prev", px + pw / 2 + 10, py + (ph - 22) / 2, 22.0, prev_ink, None);
 
     draw_ui_text_centered(
         buf,
         font,
-        &format!("{} / {}", page + 1, total_pages),
+        &format!("Page {} of {}", page + 1, total_pages),
         w / 2,
-        py + (ph - 22) / 2,
-        22.0,
+        py + (ph - 21) / 2,
+        21.0,
         96,
         None,
     );
 
     let (nx, ny, nw, nh) = l.next_btn;
     let has_next = page + 1 < total_pages;
-    fill_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, if has_next { 238 } else { 248 });
-    stroke_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, 1.5, if has_next { 184 } else { 228 });
-    let next_ink = if has_next { 22 } else { 180 };
-    draw_ui_text_centered(buf, font, "Next", nx + nw / 2 - 10, ny + (nh - 23) / 2, 23.0, next_ink, None);
-    draw_chevron_icon(buf, (nx + nw - 34) as f32, (ny + nh / 2) as f32, 9.0, true, next_ink);
+    fill_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, if has_next { 246 } else { 252 });
+    stroke_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, 1.2, if has_next { 204 } else { 232 });
+    let next_ink = if has_next { 22 } else { 184 };
+    draw_ui_text_centered(buf, font, "Next", nx + nw / 2 - 10, ny + (nh - 22) / 2, 22.0, next_ink, None);
+    draw_chevron_icon(buf, (nx + nw - 30) as f32, (ny + nh / 2) as f32, 8.5, true, next_ink);
 }
 
 fn hit_test_with_rect(

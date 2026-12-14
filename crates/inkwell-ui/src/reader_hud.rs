@@ -333,12 +333,11 @@ pub fn render_status_bar(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
             Some(custom) => custom.to_string(),
             None => {
                 let pages = state.pages_in_chapter.max(1);
-                let page_num = (state.page_in_chapter + 1).min(pages);
                 let book_pages = state.pages_in_book.max(pages);
                 let book_page = state.page_in_book.clamp(1, book_pages);
                 format!(
-                    "CH {:02}/{:02} · PG {}/{} · {:02}%",
-                    page_num, pages, book_page, book_pages, state.book_percent
+                    "Page {} / {} · {}%",
+                    book_page, book_pages, state.book_percent
                 )
             }
         };
@@ -348,7 +347,7 @@ pub fn render_status_bar(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         draw_ui_text(
             buf,
             font,
-            &state.chapter_title.to_uppercase(),
+            &state.chapter_title,
             margin,
             text_y,
             18.0,
@@ -369,10 +368,10 @@ pub fn render_status_bar(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
 
     // Crisp 2px progress rule at the very bottom
     let prog_y = h - 4;
-    fill_rect(buf, 0, prog_y, w, 2, 220);
+    fill_rect(buf, 0, prog_y, w, 2, 224);
     let filled_w = ((w as f32) * (state.book_percent.min(100) as f32) / 100.0).round() as i32;
     if filled_w > 0 {
-        fill_rect(buf, 0, prog_y, filled_w, 2, 0);
+        fill_rect(buf, 0, prog_y, filled_w, 2, 18);
     }
 }
 
@@ -392,11 +391,12 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
     fill_rect(buf, 0, 0, w, TOP_BAR_H, 255);
     draw_hline(buf, 0, TOP_BAR_H - 1, w, 1, 218);
 
-    // Left pill: < Library
+    // Left architectural button: ‹ Library
     let (bx, by, bw, bh) = layout.back_btn;
-    fill_rounded_rect(buf, bx as f32, by as f32, bw as f32, bh as f32, (bh as f32) * 0.5, 238);
-    stroke_rounded_rect(buf, bx as f32, by as f32, bw as f32, bh as f32, (bh as f32) * 0.5, 1.5, 184);
-    draw_chevron_icon(buf, (bx + 28) as f32, (by + bh / 2) as f32, 8.5, false, 22);
+    let btn_r = 12.0;
+    fill_rounded_rect(buf, bx as f32, by as f32, bw as f32, bh as f32, btn_r, 246);
+    stroke_rounded_rect(buf, bx as f32, by as f32, bw as f32, bh as f32, btn_r, 1.2, 204);
+    draw_chevron_icon(buf, (bx + 26) as f32, (by + bh / 2) as f32, 8.5, false, 22);
     draw_ui_text_centered(
         buf,
         font,
@@ -434,18 +434,18 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         }
     }
 
-    // Right 5 compact circular icon pills: Search | Bookmark | TOC | Dark | Aa
+    // Right 5 architectural rounded-square icon buttons: Search | Bookmark | TOC | Dark | Aa
     let (sqx, sqy, sqw, sqh) = layout.search_btn;
-    fill_rounded_rect(buf, sqx as f32, sqy as f32, sqw as f32, sqh as f32, (sqh as f32) * 0.5, 238);
-    stroke_rounded_rect(buf, sqx as f32, sqy as f32, sqw as f32, sqh as f32, (sqh as f32) * 0.5, 1.5, 184);
+    fill_rounded_rect(buf, sqx as f32, sqy as f32, sqw as f32, sqh as f32, btn_r, 246);
+    stroke_rounded_rect(buf, sqx as f32, sqy as f32, sqw as f32, sqh as f32, btn_r, 1.2, 204);
     draw_search_icon(buf, (sqx + sqw / 2) as f32, (sqy + sqh / 2) as f32, 9.5, 22);
 
     let (bmx, bmy, bmw, bmh) = layout.bookmark_btn;
-    let bm_bg = if state.is_bookmarked { 18u8 } else { 238u8 };
+    let bm_bg = if state.is_bookmarked { 18u8 } else { 246u8 };
     let bm_fg = if state.is_bookmarked { 255u8 } else { 22u8 };
-    fill_rounded_rect(buf, bmx as f32, bmy as f32, bmw as f32, bmh as f32, (bmh as f32) * 0.5, bm_bg);
+    fill_rounded_rect(buf, bmx as f32, bmy as f32, bmw as f32, bmh as f32, btn_r, bm_bg);
     if !state.is_bookmarked {
-        stroke_rounded_rect(buf, bmx as f32, bmy as f32, bmw as f32, bmh as f32, (bmh as f32) * 0.5, 1.5, 184);
+        stroke_rounded_rect(buf, bmx as f32, bmy as f32, bmw as f32, bmh as f32, btn_r, 1.2, 204);
     }
     draw_bookmark_icon(
         buf,
@@ -458,28 +458,39 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
     );
 
     let (tx, ty, tw, th) = layout.toc_btn;
-    fill_rounded_rect(buf, tx as f32, ty as f32, tw as f32, th as f32, (th as f32) * 0.5, 238);
-    stroke_rounded_rect(buf, tx as f32, ty as f32, tw as f32, th as f32, (th as f32) * 0.5, 1.5, 184);
+    fill_rounded_rect(buf, tx as f32, ty as f32, tw as f32, th as f32, btn_r, 246);
+    stroke_rounded_rect(buf, tx as f32, ty as f32, tw as f32, th as f32, btn_r, 1.2, 204);
     draw_toc_icon(buf, (tx + tw / 2) as f32, (ty + th / 2) as f32, 12.0, 22);
 
     let (dx, dy, dw, dh) = layout.dark_btn;
-    let dark_bg = if state.dark_mode { 18u8 } else { 238u8 };
+    let dark_bg = if state.dark_mode { 18u8 } else { 246u8 };
     let dark_fg = if state.dark_mode { 255u8 } else { 22u8 };
-    fill_rounded_rect(buf, dx as f32, dy as f32, dw as f32, dh as f32, (dh as f32) * 0.5, dark_bg);
+    fill_rounded_rect(buf, dx as f32, dy as f32, dw as f32, dh as f32, btn_r, dark_bg);
     if !state.dark_mode {
-        stroke_rounded_rect(buf, dx as f32, dy as f32, dw as f32, dh as f32, (dh as f32) * 0.5, 1.5, 184);
+        stroke_rounded_rect(buf, dx as f32, dy as f32, dw as f32, dh as f32, btn_r, 1.2, 204);
     }
     draw_moon_icon(buf, (dx + dw / 2) as f32, (dy + dh / 2) as f32, 11.5, dark_bg, dark_fg);
 
     let (ax, ay, aw, ah) = layout.aa_btn;
-    fill_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, (ah as f32) * 0.5, 238);
-    stroke_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, (ah as f32) * 0.5, 1.5, 184);
-    draw_ui_text_centered(buf, font, "Aa", ax + aw / 2, ay + (ah - 23) / 2, 23.0, 20, None);
+    fill_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, btn_r, 246);
+    stroke_rounded_rect(buf, ax as f32, ay as f32, aw as f32, ah as f32, btn_r, 1.2, 204);
+    draw_ui_text_centered_bold(buf, font, "Aa", ax + aw / 2, ay + (ah - 23) / 2, 23.0, 20, None);
 
-    // --- Bottom floating top-rounded scrubber sheet ---
+    // --- Bottom floating top-rounded editorial scrubber sheet ---
     let sheet_h = (h - layout.bottom_top).max(BOTTOM_HUD_H);
-    fill_top_rounded_rect(buf, 0.0, layout.bottom_top as f32, w as f32, sheet_h as f32, 26.0, 255);
-    stroke_top_rounded_rect(buf, 0.0, layout.bottom_top as f32, w as f32, sheet_h as f32, 26.0, 2.0, 180);
+    fill_top_rounded_rect(buf, 0.0, layout.bottom_top as f32, w as f32, sheet_h as f32, 24.0, 255);
+    stroke_top_rounded_rect(buf, 0.0, layout.bottom_top as f32, w as f32, sheet_h as f32, 24.0, 1.5, 184);
+
+    // Subtle centered grab bar
+    fill_rounded_rect(
+        buf,
+        ((w - 64) / 2) as f32,
+        (layout.bottom_top + 11) as f32,
+        64.0,
+        5.0,
+        2.5,
+        210,
+    );
 
     let pages = state.pages_in_chapter.max(1);
     let page_num = (state.page_in_chapter + 1).min(pages);
@@ -505,12 +516,12 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
     let meta_right_w = crate::draw::measure_ui_text(font, &meta_right, 20.0);
     let ch_max_w = (w - 2 * PAD_X - meta_right_w - 20).max(80);
 
-    draw_ui_text(
+    draw_ui_text_bold(
         buf,
         font,
         &state.chapter_title,
         PAD_X,
-        layout.bottom_top + 28,
+        layout.bottom_top + 30,
         22.0,
         18,
         Some(ch_max_w),
@@ -520,14 +531,14 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         font,
         &meta_right,
         w - PAD_X,
-        layout.bottom_top + 30,
+        layout.bottom_top + 32,
         20.0,
         96,
         None,
     );
 
-    draw_hud_pill(buf, layout.prev_ch_btn, "< Prev Ch", false, font);
-    draw_hud_pill(buf, layout.next_ch_btn, "Next Ch >", false, font);
+    draw_hud_nav_btn(buf, layout.prev_ch_btn, "Prev Ch", false, font);
+    draw_hud_nav_btn(buf, layout.next_ch_btn, "Next Ch", true, font);
 
     let max_idx = (pages - 1).min(255) as u8;
     let cur_idx = state.page_in_chapter.min(pages - 1).min(255) as u8;
@@ -541,12 +552,12 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         &state.chapter_tick_fracs,
     );
 
-    // --- Floating "Thumb-Hold" Jump-Back Pill & Scrubber Preview Pill ---
+    // --- Floating "Thumb-Hold" Jump-Back Chip & Scrubber Preview Chip ---
     let jb_rect = jump_back_pill_rect(buf.width, buf.height, state);
     if let Some((jx, jy, jw, jh)) = jb_rect {
         if let Some(label) = non_empty_trimmed(&state.jump_back_label) {
-            let r = (jh as f32) * 0.5;
-            fill_rounded_rect(buf, (jx + 2) as f32, (jy + 3) as f32, jw as f32, jh as f32, r, 218);
+            let r = 10.0;
+            fill_rounded_rect(buf, (jx + 2) as f32, (jy + 3) as f32, jw as f32, jh as f32, r, 224);
             fill_rounded_rect(buf, jx as f32, jy as f32, jw as f32, jh as f32, r, 255);
             stroke_rounded_rect(buf, jx as f32, jy as f32, jw as f32, jh as f32, r, 1.5, 48);
             draw_chevron_icon(buf, (jx + 22) as f32, (jy + jh / 2) as f32, 7.5, false, 20);
@@ -568,9 +579,9 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         scrubber_preview_pill_rect(buf.width, buf.height, state, jb_rect, font)
     {
         if let Some(preview) = non_empty_trimmed(&state.scrubber_preview) {
-            let r = (sh as f32) * 0.5;
-            fill_rounded_rect(buf, (sx + 2) as f32, (sy + 3) as f32, sw as f32, sh as f32, r, 210);
-            fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, r, 22);
+            let r = 10.0;
+            fill_rounded_rect(buf, (sx + 2) as f32, (sy + 3) as f32, sw as f32, sh as f32, r, 218);
+            fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, r, 18);
             draw_ui_text_centered(
                 buf,
                 font,
@@ -593,15 +604,36 @@ fn draw_hud_pill(
     font: Option<&UiFont>,
 ) {
     let (x, y, w, h) = rect;
-    let r = (h as f32) * 0.5;
+    let r = 10.0;
     let ty = y + (h - 22) / 2;
     if active {
         fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 18);
         draw_ui_text_centered(buf, font, label, x + w / 2, ty, 22.0, 255, Some(w - 16));
     } else {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 238);
-        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.5, 184);
+        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 246);
+        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.2, 204);
         draw_ui_text_centered(buf, font, label, x + w / 2, ty, 22.0, 20, Some(w - 16));
+    }
+}
+
+fn draw_hud_nav_btn(
+    buf: &mut GrayBuffer,
+    rect: (i32, i32, i32, i32),
+    label: &str,
+    chevron_right: bool,
+    font: Option<&UiFont>,
+) {
+    let (x, y, w, h) = rect;
+    let r = 10.0;
+    let ty = y + (h - 21) / 2;
+    fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 246);
+    stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.2, 204);
+    if chevron_right {
+        draw_ui_text_centered(buf, font, label, x + w / 2 - 10, ty, 21.0, 20, Some(w - 34));
+        draw_chevron_icon(buf, (x + w - 22) as f32, (y + h / 2) as f32, 7.5, true, 22);
+    } else {
+        draw_chevron_icon(buf, (x + 22) as f32, (y + h / 2) as f32, 7.5, false, 22);
+        draw_ui_text_centered(buf, font, label, x + w / 2 + 10, ty, 21.0, 20, Some(w - 34));
     }
 }
 
@@ -1647,10 +1679,10 @@ mod tests {
 
         let mut buf_preview = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
         render_reader_hud(&mut buf_preview, &preview_only, None);
-        // Dark pill interior (fill = 22) in top padding, white text (255) across center row
+        // Dark chip interior (fill = 18) in top padding, white text (255) across center row
         let pad_px = buf_preview.pixels
             [((sp_solo.1 + 4) as u32 * DEFAULT_WIDTH + (sp_solo.0 + sp_solo.2 / 2) as u32) as usize];
-        assert_eq!(pad_px, 22);
+        assert_eq!(pad_px, 18);
         let has_white_preview_text = (sp_solo.1 + 12..sp_solo.1 + 32).any(|y| {
             (sp_solo.0 + 16..sp_solo.0 + sp_solo.2 - 16)
                 .any(|x| buf_preview.pixels[(y as u32 * DEFAULT_WIDTH + x as u32) as usize] == 255)

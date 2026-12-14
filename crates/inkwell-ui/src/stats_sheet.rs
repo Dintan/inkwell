@@ -7,7 +7,7 @@ use crate::draw::{
 };
 use inkwell_core::{GrayBuffer, Rect};
 
-const SHEET_RADIUS: f32 = 28.0;
+const SHEET_RADIUS: f32 = 24.0;
 
 #[derive(Debug, Clone)]
 pub struct DayBar {
@@ -181,9 +181,12 @@ fn render_kpi_card(
     if w <= 0 || h <= 0 {
         return;
     }
-    let r = 16.0;
-    fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 248);
-    stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.5, 204);
+    let r = 12.0;
+    fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 250);
+    stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.2, 210);
+    if kicker == "TODAY" {
+        fill_rounded_rect(buf, (x + 14) as f32, y as f32, (w - 28).max(16) as f32, 3.0, 1.5, 18);
+    }
 
     let pad_x = if landscape { 20 } else { 18 };
     let text_max_w = (w - 2 * pad_x).max(20);
@@ -257,23 +260,23 @@ pub fn render_stats_sheet(buf: &mut GrayBuffer, view: &ReadingStatsView, font: O
         w as f32,
         sheet_h as f32,
         SHEET_RADIUS,
-        2.0,
-        170,
+        1.5,
+        184,
     );
 
-    // Drag handle pill
-    let handle_w = 76;
+    // Subtle grab bar
+    let handle_w = 64;
     fill_rounded_rect(
         buf,
         ((w - handle_w) / 2) as f32,
-        (l.sheet_top + 13) as f32,
+        (l.sheet_top + 12) as f32,
         handle_w as f32,
-        6.0,
-        3.0,
-        205,
+        5.0,
+        2.5,
+        210,
     );
 
-    // Header: bold "Reading Journal" title + circular close button
+    // Header: bold "Reading Journal" title + rounded-square close button
     let title_size = if l.landscape { 30.0 } else { 32.0 };
     let title_y = l.sheet_top + if l.landscape { 36 } else { 44 };
     let title_max_w = (l.close_btn.0 - l.margin_x - 20).max(40);
@@ -289,15 +292,15 @@ pub fn render_stats_sheet(buf: &mut GrayBuffer, view: &ReadingStatsView, font: O
     );
 
     let (cx, cy, cw, ch) = l.close_btn;
-    let cr = (ch as f32) * 0.5;
-    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, cr, 238);
-    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, cr, 1.5, 184);
+    let cr = 12.0;
+    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, cr, 246);
+    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, cr, 1.2, 204);
     draw_bauhaus_close_icon(
         buf,
         (cx + cw / 2) as f32,
         (cy + ch / 2) as f32,
-        if l.landscape { 10.0 } else { 11.0 },
-        2.6,
+        if l.landscape { 9.5 } else { 10.5 },
+        2.4,
         28,
     );
 
@@ -564,10 +567,10 @@ pub fn render_stats_sheet(buf: &mut GrayBuffer, view: &ReadingStatsView, font: O
                 Some(left_max_w),
             );
 
-            // Right-aligned status pill
+            // Right-aligned architectural status badge
             let px = w - l.margin_x - pill_w;
             let py = ry + (l.row_h - pill_h) / 2;
-            let pr = (pill_h as f32) * 0.5;
+            let pr = 8.0;
             if row.finished {
                 fill_rounded_rect(buf, px as f32, py as f32, pill_w as f32, pill_h as f32, pr, 18);
                 draw_ui_text_centered_bold(
@@ -582,7 +585,7 @@ pub fn render_stats_sheet(buf: &mut GrayBuffer, view: &ReadingStatsView, font: O
                 );
             } else {
                 let pct_label = format!("{}%", row.progress_percent.min(100));
-                fill_rounded_rect(buf, px as f32, py as f32, pill_w as f32, pill_h as f32, pr, 242);
+                fill_rounded_rect(buf, px as f32, py as f32, pill_w as f32, pill_h as f32, pr, 246);
                 stroke_rounded_rect(
                     buf,
                     px as f32,
@@ -590,8 +593,8 @@ pub fn render_stats_sheet(buf: &mut GrayBuffer, view: &ReadingStatsView, font: O
                     pill_w as f32,
                     pill_h as f32,
                     pr,
-                    1.5,
-                    196,
+                    1.2,
+                    204,
                 );
                 draw_ui_text_centered(
                     buf,

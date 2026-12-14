@@ -10,7 +10,7 @@ use inkwell_core::{GrayBuffer, Rect};
 pub const WIFI_ROWS_PER_PAGE: usize = 6;
 
 const MARGIN_X: i32 = 40;
-const SHEET_RADIUS: f32 = 28.0;
+const SHEET_RADIUS: f32 = 24.0;
 const HEADER_H: i32 = 104;
 const STATUS_H: i32 = 68;
 const FOOTER_H: i32 = 100;
@@ -162,20 +162,20 @@ pub fn render_wifi_sheet(
         w as f32,
         (h - l.sheet_top) as f32,
         SHEET_RADIUS,
-        2.0,
-        170,
+        1.5,
+        184,
     );
 
-    // Drag handle pill
-    let handle_w = 76;
+    // Subtle grab bar
+    let handle_w = 64;
     fill_rounded_rect(
         buf,
         ((w - handle_w) / 2) as f32,
-        (l.sheet_top + 13) as f32,
+        (l.sheet_top + 12) as f32,
         handle_w as f32,
-        6.0,
-        3.0,
-        205,
+        5.0,
+        2.5,
+        210,
     );
 
     // Bold title
@@ -190,9 +190,9 @@ pub fn render_wifi_sheet(
         Some(l.power_btn.0 - MARGIN_X - 16),
     );
 
-    // [ Wi-Fi: On/Off ] toggle pill
+    // [ Wi-Fi: On/Off ] architectural toggle
     let (px, py, pw, ph) = l.power_btn;
-    let pr = (ph as f32) * 0.5;
+    let pr = 10.0;
     if wifi_enabled {
         fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, pr, 18);
         draw_ui_text_centered(
@@ -206,8 +206,8 @@ pub fn render_wifi_sheet(
             Some(pw - 20),
         );
     } else {
-        fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, pr, 238);
-        stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, pr, 1.5, 184);
+        fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, pr, 246);
+        stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, pr, 1.2, 204);
         draw_ui_text_centered(
             buf,
             font,
@@ -220,12 +220,12 @@ pub fn render_wifi_sheet(
         );
     }
 
-    // [ Rescan ] pill
+    // [ Rescan ] architectural command button
     let (rx, ry, rw, rh) = l.rescan_btn;
-    let rr = (rh as f32) * 0.5;
-    let rescan_fill = if wifi_enabled { 238 } else { 248 };
-    let rescan_border = if wifi_enabled { 184 } else { 228 };
-    let rescan_ink = if wifi_enabled { 24 } else { 172 };
+    let rr = 10.0;
+    let rescan_fill = if wifi_enabled { 255 } else { 250 };
+    let rescan_border = if wifi_enabled { 48 } else { 228 };
+    let rescan_ink = if wifi_enabled { 20 } else { 172 };
     fill_rounded_rect(buf, rx as f32, ry as f32, rw as f32, rh as f32, rr, rescan_fill);
     stroke_rounded_rect(
         buf,
@@ -234,10 +234,10 @@ pub fn render_wifi_sheet(
         rw as f32,
         rh as f32,
         rr,
-        1.5,
+        if wifi_enabled { 1.6 } else { 1.2 },
         rescan_border,
     );
-    draw_refresh_icon(buf, (rx + 30) as f32, (ry + rh / 2) as f32, 9.0, rescan_ink);
+    draw_refresh_icon(buf, (rx + 28) as f32, (ry + rh / 2) as f32, 9.0, rescan_ink);
     draw_ui_text_centered(
         buf,
         font,
@@ -249,24 +249,24 @@ pub fn render_wifi_sheet(
         Some(rw - 48),
     );
 
-    // Circular × close button
+    // Rounded-square × close button
     let (cx, cy, cw, ch) = l.close_btn;
-    let cr = (ch as f32) * 0.5;
-    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, cr, 238);
-    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, cr, 1.5, 184);
+    let cr = 12.0;
+    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, cr, 246);
+    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, cr, 1.2, 204);
     draw_bauhaus_close_icon(
         buf,
         (cx + cw / 2) as f32,
         (cy + ch / 2) as f32,
-        11.0,
-        2.6,
+        10.5,
+        2.4,
         28,
     );
 
     // Status strip below header
     let (sx, sy, sw, sh) = l.status_rect;
-    fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, 14.0, 245);
-    stroke_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, 14.0, 1.2, 222);
+    fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, 10.0, 246);
+    stroke_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, 10.0, 1.2, 214);
 
     let note_clean = status_note.map(str::trim).filter(|s| !s.is_empty());
     let ssid_clean = connected_ssid.map(str::trim).filter(|s| !s.is_empty());
@@ -366,8 +366,30 @@ pub fn render_wifi_sheet(
             let row_y = l.list_top + (slot as i32) * l.row_h;
             let mid_y = row_y + l.row_h / 2;
 
+            // Soft recessed highlight + left ink accent bar for the connected network
+            if row.connected {
+                fill_rounded_rect(
+                    buf,
+                    (MARGIN_X - 10) as f32,
+                    (row_y + 6) as f32,
+                    (w - 2 * MARGIN_X + 20) as f32,
+                    (l.row_h - 12) as f32,
+                    10.0,
+                    244,
+                );
+                fill_rounded_rect(
+                    buf,
+                    (MARGIN_X - 10) as f32,
+                    (row_y + 18) as f32,
+                    4.0,
+                    (l.row_h - 36).max(16) as f32,
+                    2.0,
+                    18,
+                );
+            }
+
             // Left: 3 crisp vertical signal bars
-            draw_signal_bars(buf, MARGIN_X + 6, mid_y, row.signal);
+            draw_signal_bars(buf, MARGIN_X + 8, mid_y, row.signal);
 
             // Middle: Bold SSID + muted security/saved subtitle
             draw_ui_text_bold(
@@ -398,9 +420,9 @@ pub fn render_wifi_sheet(
                 Some(max_text_w),
             );
 
-            // Right: Connected (solid black pill) or Connect (soft pill) badge
+            // Right: Connected (solid ink badge) or Connect (outlined action button)
             let badge_y = mid_y - badge_h / 2;
-            let br = (badge_h as f32) * 0.5;
+            let br = 8.0;
             if row.connected {
                 fill_rounded_rect(
                     buf,
@@ -429,7 +451,7 @@ pub fn render_wifi_sheet(
                     badge_w as f32,
                     badge_h as f32,
                     br,
-                    238,
+                    255,
                 );
                 stroke_rounded_rect(
                     buf,
@@ -439,7 +461,7 @@ pub fn render_wifi_sheet(
                     badge_h as f32,
                     br,
                     1.4,
-                    184,
+                    148,
                 );
                 draw_ui_text_centered(
                     buf,
@@ -453,7 +475,9 @@ pub fn render_wifi_sheet(
                 );
             }
 
-            draw_hline(buf, MARGIN_X, row_y + l.row_h - 1, w - 2 * MARGIN_X, 1, 234);
+            if !row.connected {
+                draw_hline(buf, MARGIN_X, row_y + l.row_h - 1, w - 2 * MARGIN_X, 1, 236);
+            }
         }
     }
 
@@ -462,7 +486,7 @@ pub fn render_wifi_sheet(
     draw_hline(buf, MARGIN_X, footer_top, w - 2 * MARGIN_X, 1, 228);
 
     let (pvx, pvy, pvw, pvh) = l.prev_btn;
-    let nav_r = (pvh as f32) * 0.5;
+    let nav_r = 10.0;
     let has_prev = page > 0;
     fill_rounded_rect(
         buf,
@@ -471,7 +495,7 @@ pub fn render_wifi_sheet(
         pvw as f32,
         pvh as f32,
         nav_r,
-        if has_prev { 238 } else { 248 },
+        if has_prev { 246 } else { 252 },
     );
     stroke_rounded_rect(
         buf,
@@ -480,15 +504,15 @@ pub fn render_wifi_sheet(
         pvw as f32,
         pvh as f32,
         nav_r,
-        1.5,
-        if has_prev { 184 } else { 228 },
+        1.2,
+        if has_prev { 204 } else { 232 },
     );
-    let prev_ink = if has_prev { 22 } else { 180 };
+    let prev_ink = if has_prev { 22 } else { 184 };
     draw_chevron_icon(
         buf,
-        (pvx + 34) as f32,
+        (pvx + 30) as f32,
         (pvy + pvh / 2) as f32,
-        9.0,
+        8.5,
         false,
         prev_ink,
     );
@@ -497,8 +521,8 @@ pub fn render_wifi_sheet(
         font,
         "Prev",
         pvx + pvw / 2 + 10,
-        pvy + (pvh - 23) / 2,
-        23.0,
+        pvy + (pvh - 22) / 2,
+        22.0,
         prev_ink,
         None,
     );
@@ -506,10 +530,10 @@ pub fn render_wifi_sheet(
     draw_ui_text_centered(
         buf,
         font,
-        &format!("Page {} / {}", page + 1, total_pages),
+        &format!("Page {} of {}", page + 1, total_pages),
         w / 2,
-        pvy + (pvh - 22) / 2,
-        22.0,
+        pvy + (pvh - 21) / 2,
+        21.0,
         96,
         None,
     );
@@ -523,7 +547,7 @@ pub fn render_wifi_sheet(
         nw as f32,
         nh as f32,
         nav_r,
-        if has_next { 238 } else { 248 },
+        if has_next { 246 } else { 252 },
     );
     stroke_rounded_rect(
         buf,
@@ -532,25 +556,25 @@ pub fn render_wifi_sheet(
         nw as f32,
         nh as f32,
         nav_r,
-        1.5,
-        if has_next { 184 } else { 228 },
+        1.2,
+        if has_next { 204 } else { 232 },
     );
-    let next_ink = if has_next { 22 } else { 180 };
+    let next_ink = if has_next { 22 } else { 184 };
     draw_ui_text_centered(
         buf,
         font,
         "Next",
         nx + nw / 2 - 10,
-        ny + (nh - 23) / 2,
-        23.0,
+        ny + (nh - 22) / 2,
+        22.0,
         next_ink,
         None,
     );
     draw_chevron_icon(
         buf,
-        (nx + nw - 34) as f32,
+        (nx + nw - 30) as f32,
         (ny + nh / 2) as f32,
-        9.0,
+        8.5,
         true,
         next_ink,
     );
