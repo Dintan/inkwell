@@ -83,7 +83,6 @@ struct SheetLayout {
     top: i32,
     content_top: i32,
     mid_x: i32,
-    tab_track: (i32, i32, i32, i32),
     tab_type: (i32, i32, i32, i32),
     tab_display: (i32, i32, i32, i32),
     close_btn: (i32, i32, i32, i32),
@@ -129,7 +128,6 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
     let close_btn = (w - PAD_X - close_sz, tab_y, close_sz, close_sz);
 
     let track_w = (close_btn.0 - 18 - PAD_X).max(320);
-    let tab_track = (PAD_X, tab_y, track_w, tab_h);
     let pad = 5;
     let half_w = (track_w - pad * 2) / 2;
     let tab_type = (PAD_X + pad, tab_y + pad, half_w, tab_h - pad * 2);
@@ -241,7 +239,6 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
         top,
         content_top,
         mid_x,
-        tab_track,
         tab_type,
         tab_display,
         close_btn,
@@ -698,28 +695,25 @@ pub fn render_settings_sheet_ex(
         205,
     );
 
-    // Segmented pill tab bar
-    let (tx, ty, tw, th) = l.tab_track;
-    fill_rounded_rect(buf, tx as f32, ty as f32, tw as f32, th as f32, (th as f32) * 0.5, 238);
-    stroke_rounded_rect(buf, tx as f32, ty as f32, tw as f32, th as f32, (th as f32) * 0.5, 1.5, 192);
-    draw_tab_pill(buf, l.tab_type, "Typography", tab == SettingsTab::Type, font);
-    draw_tab_pill(buf, l.tab_display, "Display", tab == SettingsTab::Display, font);
+    // Architectural underlined tabs (matching Contents & Bookmarks sheet)
+    draw_editorial_tab(buf, l.tab_type, "Typography", tab == SettingsTab::Type, font);
+    draw_editorial_tab(buf, l.tab_display, "Display", tab == SettingsTab::Display, font);
 
-    // Circular close button
+    // Refined rounded-square close button
     let (cx, cy, cw, ch) = l.close_btn;
-    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, (ch as f32) * 0.5, 238);
-    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, (ch as f32) * 0.5, 1.5, 192);
+    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 12.0, 242);
+    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 12.0, 1.2, 196);
     draw_bauhaus_close_icon(
         buf,
         (cx + cw / 2) as f32,
         (cy + ch / 2) as f32,
-        11.0,
-        2.6,
-        28,
+        10.0,
+        2.4,
+        24,
     );
 
     // Subtle whisper divider below header
-    draw_hline(buf, PAD_X, l.content_top - 4, w - 2 * PAD_X, 1, 228);
+    draw_hline(buf, PAD_X, l.content_top - 4, w - 2 * PAD_X, 1, 218);
 
     match tab {
         SettingsTab::Type => render_type_tab(buf, settings, &l, font),
@@ -751,22 +745,22 @@ fn render_type_tab(
         buf,
         l.font_prev,
         l.font_next,
-        "<",
-        ">",
+        "‹",
+        "›",
         &settings.font_family,
         font,
     );
 
-    // --- Row 2: Size | Weight (unified 240px grouped capsules) ---
+    // --- Row 2: Size | Weight (unified architectural steppers) ---
     let r2_label_y = l.type_row_y[1] + (l.type_row_h[1] - 24) / 2;
     draw_ui_text(buf, font, "Size", PAD_X, r2_label_y, 24.0, 20, None);
     draw_grouped_stepper(
         buf,
         l.size_dec,
         l.size_inc,
-        "-",
+        "−",
         "+",
-        &format!("{}", settings.font_size_px.round() as i32),
+        &format!("{} pt", settings.font_size_px.round() as i32),
         font,
     );
 
@@ -775,22 +769,22 @@ fn render_type_tab(
         buf,
         l.bold_dec,
         l.bold_inc,
-        "-",
+        "−",
         "+",
         &format!("{}/5", settings.bold_level.min(5)),
         font,
     );
 
-    // --- Row 3: Spacing | Margins (matching 240px grouped capsules) ---
+    // --- Row 3: Spacing | Margins ---
     let r3_label_y = l.type_row_y[2] + (l.type_row_h[2] - 24) / 2;
     draw_ui_text(buf, font, "Spacing", PAD_X, r3_label_y, 24.0, 20, None);
     draw_grouped_stepper(
         buf,
         l.lh_dec,
         l.lh_inc,
-        "-",
+        "−",
         "+",
-        &format!("{:.2}", settings.line_height),
+        &format!("{:.2}×", settings.line_height),
         font,
     );
 
@@ -800,8 +794,8 @@ fn render_type_tab(
     let track_y = l.margin_narrow.1;
     let track_w = l.margin_wide.0 + l.margin_wide.2 - track_x;
     let track_h = l.margin_narrow.3;
-    fill_rounded_rect(buf, track_x as f32, track_y as f32, track_w as f32, track_h as f32, 14.0, 238);
-    stroke_rounded_rect(buf, track_x as f32, track_y as f32, track_w as f32, track_h as f32, 14.0, 1.5, 184);
+    fill_rounded_rect(buf, track_x as f32, track_y as f32, track_w as f32, track_h as f32, 10.0, 242);
+    stroke_rounded_rect(buf, track_x as f32, track_y as f32, track_w as f32, track_h as f32, 10.0, 1.2, 192);
     draw_segment_pill(buf, l.margin_narrow, "S", preset == MarginPreset::Narrow, font);
     draw_segment_pill(buf, l.margin_normal, "M", preset == MarginPreset::Normal, font);
     draw_segment_pill(buf, l.margin_wide, "L", preset == MarginPreset::Wide, font);
@@ -923,7 +917,29 @@ fn render_display_tab(
         wifi_enabled,
         font,
     );
-    draw_action_pill(buf, l.sleep_cover_btn, "Sleep", true, font);
+    draw_command_button(buf, l.sleep_cover_btn, "Sleep", font);
+}
+
+fn draw_command_button(
+    buf: &mut GrayBuffer,
+    rect: (i32, i32, i32, i32),
+    label: &str,
+    font: Option<&UiFont>,
+) {
+    let (x, y, w, h) = rect;
+    let r = 10.0;
+    fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 255);
+    stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 2.0, 22);
+    crate::draw::draw_ui_text_centered_bold(
+        buf,
+        font,
+        label,
+        x + w / 2,
+        y + (h - 21) / 2,
+        21.0,
+        18,
+        Some(w - 18),
+    );
 }
 
 fn draw_action_pill(
@@ -934,7 +950,7 @@ fn draw_action_pill(
     font: Option<&UiFont>,
 ) {
     let (x, y, w, h) = rect;
-    let r = (h as f32) * 0.5;
+    let r = 10.0;
     if active {
         fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 18);
         draw_ui_text_centered(
@@ -948,8 +964,8 @@ fn draw_action_pill(
             Some(w - 18),
         );
     } else {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 238);
-        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.5, 184);
+        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 242);
+        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.2, 192);
         draw_ui_text_centered(
             buf,
             font,
@@ -957,13 +973,13 @@ fn draw_action_pill(
             x + w / 2,
             y + (h - 21) / 2,
             21.0,
-            20,
+            24,
             Some(w - 18),
         );
     }
 }
 
-fn draw_tab_pill(
+fn draw_editorial_tab(
     buf: &mut GrayBuffer,
     rect: (i32, i32, i32, i32),
     label: &str,
@@ -971,12 +987,13 @@ fn draw_tab_pill(
     font: Option<&UiFont>,
 ) {
     let (x, y, w, h) = rect;
-    let r = (h as f32) * 0.5;
+    let ty = y + (h - 24) / 2;
     if active {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 18);
-        draw_ui_text_centered(buf, font, label, x + w / 2, y + (h - 23) / 2, 23.0, 255, Some(w - 16));
+        crate::draw::draw_ui_text_centered_bold(buf, font, label, x + w / 2, ty, 24.0, 16, Some(w - 16));
+        let tw = crate::draw::measure_ui_text_bold(font, label, 24.0).min(w - 16);
+        crate::draw::fill_rect(buf, x + (w - tw) / 2, y + h - 2, tw, 3, 18);
     } else {
-        draw_ui_text_centered(buf, font, label, x + w / 2, y + (h - 23) / 2, 23.0, 65, Some(w - 16));
+        draw_ui_text_centered(buf, font, label, x + w / 2, ty, 24.0, 108, Some(w - 16));
     }
 }
 
@@ -993,8 +1010,8 @@ fn draw_grouped_stepper(
     let gy = left_rect.1;
     let gw = (right_rect.0 + right_rect.2) - gx;
     let gh = left_rect.3;
-    fill_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, 14.0, 238);
-    stroke_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, 14.0, 1.5, 184);
+    fill_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, 10.0, 242);
+    stroke_rounded_rect(buf, gx as f32, gy as f32, gw as f32, gh as f32, 10.0, 1.2, 192);
 
     // Subtle inner vertical separators
     crate::draw::draw_vline(buf, left_rect.0 + left_rect.2, gy + 10, gh - 20, 1, 198);
@@ -1050,7 +1067,7 @@ fn draw_segment_pill(
             (y + 4) as f32,
             (w - 8) as f32,
             (h - 8) as f32,
-            13.0,
+            7.0,
             18,
         );
         draw_ui_text_centered(buf, font, label, x + w / 2, y + (h - 22) / 2, 22.0, 255, None);

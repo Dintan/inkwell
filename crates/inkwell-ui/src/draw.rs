@@ -960,7 +960,8 @@ pub fn stroke_circle(
     }
 }
 
-/// Draw a minimalist e-ink slider (track + filled active segment + crisp circular thumb).
+/// Draw a Dieter Rams-inspired architectural e-ink slider with subtle quarter-step
+/// calibration pips, crisp active ink fill, and a paper-white ringed thumb.
 pub fn draw_slider(
     buf: &mut GrayBuffer,
     x: i32,
@@ -971,29 +972,36 @@ pub fn draw_slider(
 ) {
     let max_v = max_value.max(1);
     let frac = (value.min(max_v) as f32) / (max_v as f32);
-    let track_h = 6.0_f32;
+    let track_h = 4.0_f32;
     let cy = y as f32;
 
-    // Background track
+    // Subtle quarter-step calibration pips along the rail (0%, 25%, 50%, 75%, 100%)
+    for q in 0..=4 {
+        let px = x + ((w as f32) * (q as f32 / 4.0)).round() as i32;
+        let pip_h = if q == 0 || q == 4 { 12 } else { 8 };
+        draw_vline(buf, px, y - pip_h / 2, pip_h, 1, 188);
+    }
+
+    // Background recessed track
     fill_rounded_rect(
         buf,
         x as f32,
         cy - track_h * 0.5,
         w as f32,
         track_h,
-        3.0,
-        205,
+        2.0,
+        214,
     );
 
-    // Active filled track
+    // Active filled ink bar
     let fill_w = (w as f32 * frac).max(track_h);
-    fill_rounded_rect(buf, x as f32, cy - track_h * 0.5, fill_w, track_h, 3.0, 24);
+    fill_rounded_rect(buf, x as f32, cy - 2.5, fill_w, 5.0, 2.5, 18);
 
-    // Crisp circular thumb
+    // Crisp ringed architectural thumb
     let thumb_x = x as f32 + (w as f32) * frac;
-    fill_circle(buf, thumb_x, cy, 15.0, 255);
-    stroke_circle(buf, thumb_x, cy, 15.0, 3.0, 20);
-    fill_circle(buf, thumb_x, cy, 5.0, 20);
+    fill_circle(buf, thumb_x, cy, 14.0, 255);
+    stroke_circle(buf, thumb_x, cy, 14.0, 2.8, 18);
+    fill_circle(buf, thumb_x, cy, 4.0, 18);
 }
 
 /// Draw a minimalist e-ink slider with vertical chapter-boundary tick marks along the track.

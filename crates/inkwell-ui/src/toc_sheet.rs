@@ -1,21 +1,22 @@
-//! Brutalist × Bauhaus Table of Contents (`03 / CONTENTS`) Drawer.
+//! Modern Editorial Monograph Table of Contents & Bookmarks Drawer.
 
 use crate::draw::{
-    clamp_rect, draw_bauhaus_close_icon, draw_hline, draw_ui_text, draw_ui_text_centered,
-    draw_ui_text_right, draw_vline, fill_rect, UiFont,
+    clamp_rect, draw_bauhaus_close_icon, draw_hline, draw_ui_text, draw_ui_text_bold,
+    draw_ui_text_centered, draw_ui_text_right, fill_rect, fill_rounded_rect,
+    fill_top_rounded_rect, stroke_rounded_rect, stroke_top_rounded_rect, UiFont,
 };
 use inkwell_core::{GrayBuffer, Rect};
 
 pub const TOC_ROWS_PER_PAGE: usize = 12;
 
-const PANEL_TOP_Y: i32 = 140;
-const TOP_BORDER_H: i32 = 3;
-const HEADER_RAIL_H: i32 = 68;
-const FOOTER_RAIL_H: i32 = 68;
-const PAD_X: i32 = 32;
-const CLOSE_BTN_W: i32 = 84;
-const INDEX_COL_W: i32 = 88;
-const NAV_BTN_W: i32 = 168;
+const PANEL_TOP_Y: i32 = 132;
+const SHEET_RADIUS: f32 = 24.0;
+const TOP_BORDER_H: i32 = 24;
+const HEADER_RAIL_H: i32 = 64;
+const FOOTER_RAIL_H: i32 = 76;
+const PAD_X: i32 = 40;
+const CLOSE_BTN_W: i32 = 56;
+const NAV_BTN_W: i32 = 144;
 
 /// A single row in the Table of Contents drawer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +49,6 @@ pub enum TocAction {
 #[derive(Debug, Clone, Copy)]
 struct TocLayout {
     top: i32,
-    header_y: i32,
     tab_chapters: (i32, i32, i32, i32),
     tab_bookmarks: (i32, i32, i32, i32),
     close_btn: (i32, i32, i32, i32),
@@ -69,28 +69,27 @@ fn compute_layout(width: u32, height: u32) -> TocLayout {
         PANEL_TOP_Y.min((h - 320).max(0))
     };
     let header_y = top + TOP_BORDER_H;
-    let close_btn = (w - CLOSE_BTN_W, header_y, CLOSE_BTN_W, HEADER_RAIL_H);
+    let close_btn = (w - PAD_X - CLOSE_BTN_W, header_y + 4, CLOSE_BTN_W, CLOSE_BTN_W);
 
-    // Segmented [ CHAPTERS | BOOKMARKS ] tabs along left side of header rail
-    let tab_w = ((w - CLOSE_BTN_W - 180) / 2).clamp(150, 230);
-    let tab_chapters = (0, header_y, tab_w, HEADER_RAIL_H);
-    let tab_bookmarks = (tab_w, header_y, tab_w, HEADER_RAIL_H);
+    // Underlined editorial tabs: Contents | Bookmarks along left side of header
+    let tab_w = ((w - CLOSE_BTN_W - 2 * PAD_X - 180) / 2).clamp(150, 210);
+    let tab_chapters = (PAD_X, header_y, tab_w, HEADER_RAIL_H);
+    let tab_bookmarks = (PAD_X + tab_w + 16, header_y, tab_w, HEADER_RAIL_H);
 
-    // 2px hairline directly below the 68px header rail
-    let rows_top = header_y + HEADER_RAIL_H + 2;
+    // Subtle inset hairline below header
+    let rows_top = header_y + HEADER_RAIL_H + 6;
 
-    // 68px bottom pagination rail with 2px top border
+    // Editorial bottom pagination dock
     let footer_top = (h - FOOTER_RAIL_H).max(rows_top + TOC_ROWS_PER_PAGE as i32);
-    let rows_bottom = footer_top;
+    let rows_bottom = footer_top - 4;
 
-    let footer_cell_y = footer_top + 2;
-    let footer_cell_h = (h - footer_cell_y).max(1);
-    let next_btn = (w - NAV_BTN_W, footer_cell_y, NAV_BTN_W, footer_cell_h);
-    let prev_btn = (next_btn.0 - NAV_BTN_W, footer_cell_y, NAV_BTN_W, footer_cell_h);
+    let btn_h = 48;
+    let btn_y = footer_top + (FOOTER_RAIL_H - btn_h) / 2;
+    let next_btn = (w - PAD_X - NAV_BTN_W, btn_y, NAV_BTN_W, btn_h);
+    let prev_btn = (next_btn.0 - 12 - NAV_BTN_W, btn_y, NAV_BTN_W, btn_h);
 
     TocLayout {
         top,
-        header_y,
         tab_chapters,
         tab_bookmarks,
         close_btn,
@@ -140,91 +139,73 @@ fn render_drawer_header(
     let w = buf.width as i32;
     let h = buf.height as i32;
 
-    // 0px sharp white panel anchored from y = 140 to bottom + 3px solid black top border
-    fill_rect(buf, 0, l.top, w, h - l.top, 255);
-    draw_hline(buf, 0, l.top, w, TOP_BORDER_H, 0);
+    // Top-rounded floating paper sheet + crisp subtle border + grab bar
+    fill_top_rounded_rect(buf, 0.0, l.top as f32, w as f32, (h - l.top) as f32, SHEET_RADIUS, 255);
+    stroke_top_rounded_rect(buf, 0.0, l.top as f32, w as f32, (h - l.top) as f32, SHEET_RADIUS, 1.8, 175);
+    let handle_w = 68;
+    fill_rounded_rect(
+        buf,
+        ((w - handle_w) / 2) as f32,
+        (l.top + 10) as f32,
+        handle_w as f32,
+        5.0,
+        2.5,
+        208,
+    );
 
-    // Segmented [ CHAPTERS | BOOKMARKS ] tabs
+    // Editorial underlined tabs: Contents | Bookmarks
     let (ch_x, ch_y, ch_w, ch_h) = l.tab_chapters;
-    let (bm_x, bm_y, bm_w, bm_h) = l.tab_bookmarks;
-    if !bookmarks_active {
-        fill_rect(buf, ch_x, ch_y, ch_w, ch_h, 0);
-        draw_ui_text_centered(
-            buf,
-            font,
-            "CHAPTERS",
-            ch_x + ch_w / 2,
-            ch_y + (ch_h - 20) / 2,
-            20.0,
-            255,
-            Some(ch_w - 16),
-        );
-        fill_rect(buf, bm_x, bm_y, bm_w, bm_h, 255);
-        draw_ui_text_centered(
-            buf,
-            font,
-            "BOOKMARKS",
-            bm_x + bm_w / 2,
-            bm_y + (bm_h - 20) / 2,
-            20.0,
-            40,
-            Some(bm_w - 16),
-        );
-    } else {
-        fill_rect(buf, ch_x, ch_y, ch_w, ch_h, 255);
-        draw_ui_text_centered(
-            buf,
-            font,
-            "CHAPTERS",
-            ch_x + ch_w / 2,
-            ch_y + (ch_h - 20) / 2,
-            20.0,
-            40,
-            Some(ch_w - 16),
-        );
-        fill_rect(buf, bm_x, bm_y, bm_w, bm_h, 0);
-        draw_ui_text_centered(
-            buf,
-            font,
-            "BOOKMARKS",
-            bm_x + bm_w / 2,
-            bm_y + (bm_h - 20) / 2,
-            20.0,
-            255,
-            Some(bm_w - 16),
-        );
-    }
-    draw_vline(buf, bm_x, l.header_y, HEADER_RAIL_H, 2, 0);
-    draw_vline(buf, bm_x + bm_w, l.header_y, HEADER_RAIL_H, 2, 0);
+    let (bm_x, _bm_y, bm_w, _bm_h) = l.tab_bookmarks;
+    let tab_text_y = ch_y + (ch_h - 24) / 2;
+    let underline_y = l.rows_top - 4;
 
-    let hdr_text_y = l.header_y + (HEADER_RAIL_H - 20) / 2;
-    let items_label = format!("{:02} ITEMS", item_count);
+    if !bookmarks_active {
+        draw_ui_text_bold(buf, font, "Contents", ch_x, tab_text_y, 25.0, 16, Some(ch_w));
+        let active_w = crate::draw::measure_ui_text_bold(font, "Contents", 25.0).min(ch_w);
+        fill_rect(buf, ch_x, underline_y, active_w, 3, 18);
+        draw_ui_text(buf, font, "Bookmarks", bm_x, tab_text_y, 25.0, 112, Some(bm_w));
+    } else {
+        draw_ui_text(buf, font, "Contents", ch_x, tab_text_y, 25.0, 112, Some(ch_w));
+        draw_ui_text_bold(buf, font, "Bookmarks", bm_x, tab_text_y, 25.0, 16, Some(bm_w));
+        let active_w = crate::draw::measure_ui_text_bold(font, "Bookmarks", 25.0).min(bm_w);
+        fill_rect(buf, bm_x, underline_y, active_w, 3, 18);
+    }
+
+    let hdr_text_y = ch_y + (ch_h - 19) / 2;
+    let noun = if bookmarks_active {
+        if item_count == 1 { "bookmark" } else { "bookmarks" }
+    } else if item_count == 1 {
+        "chapter"
+    } else {
+        "chapters"
+    };
+    let items_label = format!("{} {}", item_count, noun);
     draw_ui_text_right(
         buf,
         font,
         &items_label,
-        l.close_btn.0 - 24,
+        l.close_btn.0 - 22,
         hdr_text_y,
         19.0,
-        64,
+        106,
         None,
     );
 
-    // Close cell [ × ] with 2px left hairline + crisp vector diagonal strokes
+    // Refined rounded-square close button
     let (cx, cy, cw, ch) = l.close_btn;
-    fill_rect(buf, cx, cy, cw, ch, 255);
-    draw_vline(buf, cx, cy, ch, 2, 0);
+    fill_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 12.0, 242);
+    stroke_rounded_rect(buf, cx as f32, cy as f32, cw as f32, ch as f32, 12.0, 1.2, 198);
     draw_bauhaus_close_icon(
         buf,
         (cx + cw / 2) as f32,
         (cy + ch / 2) as f32,
-        12.0,
-        2.6,
-        0,
+        10.0,
+        2.4,
+        24,
     );
 
-    // 2px structural bottom hairline for header rail
-    draw_hline(buf, 0, l.rows_top - 2, w, 2, 0);
+    // Inset hairline below header
+    draw_hline(buf, PAD_X, l.rows_top - 1, w - 2 * PAD_X, 1, 218);
 }
 
 fn render_drawer_footer(
@@ -238,39 +219,75 @@ fn render_drawer_footer(
     let h = buf.height as i32;
 
     fill_rect(buf, 0, l.footer_top, w, h - l.footer_top, 255);
-    draw_hline(buf, 0, l.footer_top, w, 2, 0);
+    draw_hline(buf, PAD_X, l.footer_top, w - 2 * PAD_X, 1, 218);
 
-    let footer_text_y = l.footer_top + 2 + ((h - l.footer_top - 2) - 20) / 2;
-    let page_str = format!("PAGE {:02} / {:02}", page + 1, total_pages);
-    draw_ui_text(buf, font, &page_str, PAD_X, footer_text_y, 20.0, 0, None);
+    let footer_text_y = l.footer_top + (FOOTER_RAIL_H - 20) / 2;
+    let page_str = format!("Page {} of {}", page + 1, total_pages);
+    draw_ui_text(buf, font, &page_str, PAD_X, footer_text_y, 20.0, 96, None);
 
-    // [ < PREV ] cell
+    // Prev button
     let (px, py, pw, ph) = l.prev_btn;
-    draw_vline(buf, px, py, ph, 2, 0);
-    let prev_ink = if page > 0 { 0 } else { 170 };
+    let has_prev = page > 0;
+    fill_rounded_rect(
+        buf,
+        px as f32,
+        py as f32,
+        pw as f32,
+        ph as f32,
+        10.0,
+        if has_prev { 242 } else { 250 },
+    );
+    stroke_rounded_rect(
+        buf,
+        px as f32,
+        py as f32,
+        pw as f32,
+        ph as f32,
+        10.0,
+        1.2,
+        if has_prev { 190 } else { 232 },
+    );
     draw_ui_text_centered(
         buf,
         font,
-        "< PREV",
+        "‹ Prev",
         px + pw / 2,
-        footer_text_y,
+        py + (ph - 20) / 2,
         20.0,
-        prev_ink,
+        if has_prev { 20 } else { 176 },
         None,
     );
 
-    // [ NEXT > ] cell
+    // Next button
     let (nx, ny, nw, nh) = l.next_btn;
-    draw_vline(buf, nx, ny, nh, 2, 0);
-    let next_ink = if page + 1 < total_pages { 0 } else { 170 };
+    let has_next = page + 1 < total_pages;
+    fill_rounded_rect(
+        buf,
+        nx as f32,
+        ny as f32,
+        nw as f32,
+        nh as f32,
+        10.0,
+        if has_next { 242 } else { 250 },
+    );
+    stroke_rounded_rect(
+        buf,
+        nx as f32,
+        ny as f32,
+        nw as f32,
+        nh as f32,
+        10.0,
+        1.2,
+        if has_next { 190 } else { 232 },
+    );
     draw_ui_text_centered(
         buf,
         font,
-        "NEXT >",
+        "Next ›",
         nx + nw / 2,
-        footer_text_y,
+        ny + (nh - 20) / 2,
         20.0,
-        next_ink,
+        if has_next { 20 } else { 176 },
         None,
     );
 }
@@ -299,11 +316,11 @@ pub fn render_toc_sheet(
         draw_ui_text_centered(
             buf,
             font,
-            "NO TABLE OF CONTENTS",
+            "No table of contents",
             w / 2,
             mid_y,
             22.0,
-            70,
+            104,
             None,
         );
     } else {
@@ -314,99 +331,87 @@ pub fn render_toc_sheet(
             if global_idx < end {
                 let row = &rows[global_idx];
                 let is_active = row.chapter_index == current_chapter;
-                let (bg, fg, rule_fg) = if is_active {
-                    (0u8, 255u8, 255u8)
-                } else {
-                    (255u8, 0u8, 0u8)
-                };
 
-                fill_rect(buf, 0, ry, w, rh, bg);
+                if is_active {
+                    // Recessed editorial highlight + crisp 4px left ink accent bar
+                    fill_rounded_rect(
+                        buf,
+                        (PAD_X - 16) as f32,
+                        (ry + 4) as f32,
+                        (w - 2 * (PAD_X - 16)) as f32,
+                        (rh - 8).max(20) as f32,
+                        8.0,
+                        240,
+                    );
+                    fill_rounded_rect(
+                        buf,
+                        (PAD_X - 16) as f32,
+                        (ry + 12) as f32,
+                        4.0,
+                        (rh - 24).max(12) as f32,
+                        2.0,
+                        18,
+                    );
+                }
 
-                // Left index cell ("01", "02", ...) + vertical divider hairline
-                let idx_label = format!("{:02}", global_idx + 1);
-                let idx_y = ry + (rh - 20) / 2;
-                draw_ui_text_centered(
-                    buf,
-                    font,
-                    &idx_label,
-                    INDEX_COL_W / 2,
-                    idx_y,
-                    20.0,
-                    fg,
-                    Some(INDEX_COL_W - 12),
-                );
-                draw_vline(buf, INDEX_COL_W, ry, rh, 2, rule_fg);
-
-                // Main chapter label + optional printed dot-leaders & right-aligned page number
-                let label_x = INDEX_COL_W + 24;
+                // Main chapter label + subtle printed dot-leaders & right-aligned page number
+                let label_x = PAD_X + if is_active { 6 } else { 0 };
                 let label_y = ry + (rh - 22) / 2;
+                let fg = if is_active { 14u8 } else { 32u8 };
 
                 if row.start_page > 0 {
                     let page_str = row.start_page.to_string();
                     let page_w = crate::draw::measure_ui_text(font, &page_str, 20.0);
-                    let page_fg = if is_active { 230u8 } else { 92u8 };
+                    let page_fg = if is_active { 24u8 } else { 104u8 };
                     let page_y = ry + (rh - 20) / 2;
                     draw_ui_text_right(buf, font, &page_str, w - PAD_X, page_y, 20.0, page_fg, None);
 
                     let right_edge = if is_active {
-                        let now_x = w - PAD_X - page_w - 16;
-                        let now_w = crate::draw::measure_ui_text(font, "NOW", 16.0);
-                        let now_y = ry + (rh - 16) / 2;
-                        draw_ui_text_right(buf, font, "NOW", now_x, now_y, 16.0, 255, None);
-                        now_x - now_w - 14
+                        let tag_x = w - PAD_X - page_w - 18;
+                        let tag_w = crate::draw::measure_ui_text_bold(font, "Reading", 15.0);
+                        let tag_y = ry + (rh - 15) / 2;
+                        draw_ui_text_right(buf, font, "Reading", tag_x, tag_y, 15.0, 28, None);
+                        tag_x - tag_w - 16
                     } else {
-                        w - PAD_X - page_w - 14
+                        w - PAD_X - page_w - 16
                     };
 
                     let label_max_w = (right_edge - label_x).max(80);
-                    draw_ui_text(
-                        buf,
-                        font,
-                        &row.label,
-                        label_x,
-                        label_y,
-                        22.0,
-                        fg,
-                        Some(label_max_w),
-                    );
+                    let title_w = if is_active {
+                        draw_ui_text_bold(buf, font, &row.label, label_x, label_y, 22.0, fg, Some(label_max_w));
+                        crate::draw::measure_ui_text_bold(font, &row.label, 22.0).min(label_max_w)
+                    } else {
+                        draw_ui_text(buf, font, &row.label, label_x, label_y, 22.0, fg, Some(label_max_w));
+                        crate::draw::measure_ui_text(font, &row.label, 22.0).min(label_max_w)
+                    };
 
-                    // Classic printed dot-leaders filling the gap between title and page number
-                    let title_w = crate::draw::measure_ui_text(font, &row.label, 22.0).min(label_max_w);
-                    let mut dot_x = label_x + title_w + 14;
+                    // Whisper printed dot-leaders filling the gap between title and page number
+                    let mut dot_x = label_x + title_w + 16;
                     let dot_y = ry + rh / 2 + 4;
-                    let dot_fg = if is_active { 164u8 } else { 156u8 };
+                    let dot_fg = if is_active { 158u8 } else { 196u8 };
                     while dot_x + 2 < right_edge {
                         fill_rect(buf, dot_x, dot_y, 2, 2, dot_fg);
                         dot_x += 12;
                     }
                 } else {
-                    let right_reserve = if is_active { 104 } else { PAD_X };
+                    let right_reserve = if is_active { 116 } else { PAD_X };
                     let label_max_w = (w - label_x - right_reserve).max(80);
-                    draw_ui_text(
-                        buf,
-                        font,
-                        &row.label,
-                        label_x,
-                        label_y,
-                        22.0,
-                        fg,
-                        Some(label_max_w),
-                    );
-
                     if is_active {
-                        let now_y = ry + (rh - 18) / 2;
-                        draw_ui_text_right(buf, font, "NOW", w - PAD_X, now_y, 18.0, 255, None);
+                        draw_ui_text_bold(buf, font, &row.label, label_x, label_y, 22.0, fg, Some(label_max_w));
+                        let tag_y = ry + (rh - 16) / 2;
+                        draw_ui_text_right(buf, font, "Reading", w - PAD_X, tag_y, 16.0, 28, None);
+                    } else {
+                        draw_ui_text(buf, font, &row.label, label_x, label_y, 22.0, fg, Some(label_max_w));
                     }
                 }
-            } else {
-                // Empty trailing slot keeps the exposed structural index rail consistent
-                fill_rect(buf, 0, ry, w, rh, 255);
-                draw_vline(buf, INDEX_COL_W, ry, rh, 2, 220);
-            }
 
-            // 1px black horizontal hairline separating rows
-            if slot + 1 < TOC_ROWS_PER_PAGE {
-                draw_hline(buf, 0, ry + rh - 1, w, 1, 0);
+                // Subtle inset row separator (skip immediately above/below active highlight)
+                if slot + 1 < TOC_ROWS_PER_PAGE && global_idx + 1 < end && !is_active {
+                    let next_active = rows[global_idx + 1].chapter_index == current_chapter;
+                    if !next_active {
+                        draw_hline(buf, PAD_X, ry + rh - 1, w - 2 * PAD_X, 1, 228);
+                    }
+                }
             }
         }
     }
@@ -436,11 +441,11 @@ pub fn render_bookmarks_sheet(
         draw_ui_text_centered(
             buf,
             font,
-            "NO BOOKMARKS YET",
+            "No bookmarks yet",
             w / 2,
             mid_y,
             22.0,
-            70,
+            104,
             None,
         );
     } else {
@@ -450,25 +455,9 @@ pub fn render_bookmarks_sheet(
 
             if global_idx < end {
                 let bm = &bookmarks[global_idx];
-                fill_rect(buf, 0, ry, w, rh, 255);
-
-                let idx_label = format!("{:02}", global_idx + 1);
-                let idx_y = ry + (rh - 20) / 2;
-                draw_ui_text_centered(
-                    buf,
-                    font,
-                    &idx_label,
-                    INDEX_COL_W / 2,
-                    idx_y,
-                    20.0,
-                    0,
-                    Some(INDEX_COL_W - 12),
-                );
-                draw_vline(buf, INDEX_COL_W, ry, rh, 2, 0);
-
-                let loc_label = format!("CH {} · PG {}", bm.chapter_index + 1, bm.page_index + 1);
+                let loc_label = format!("Ch. {} · p. {}", bm.chapter_index + 1, bm.page_index + 1);
                 let loc_w = crate::draw::measure_ui_text(font, &loc_label, 18.0);
-                let label_x = INDEX_COL_W + 24;
+                let label_x = PAD_X;
                 let label_max_w = (w - label_x - loc_w - PAD_X - 24).max(80);
                 let label_y = ry + (rh - 22) / 2;
                 draw_ui_text(
@@ -478,7 +467,7 @@ pub fn render_bookmarks_sheet(
                     label_x,
                     label_y,
                     22.0,
-                    0,
+                    24,
                     Some(label_max_w),
                 );
                 draw_ui_text_right(
@@ -488,16 +477,13 @@ pub fn render_bookmarks_sheet(
                     w - PAD_X,
                     ry + (rh - 18) / 2,
                     18.0,
-                    88,
+                    104,
                     None,
                 );
-            } else {
-                fill_rect(buf, 0, ry, w, rh, 255);
-                draw_vline(buf, INDEX_COL_W, ry, rh, 2, 220);
-            }
 
-            if slot + 1 < TOC_ROWS_PER_PAGE {
-                draw_hline(buf, 0, ry + rh - 1, w, 1, 0);
+                if slot + 1 < TOC_ROWS_PER_PAGE && global_idx + 1 < end {
+                    draw_hline(buf, PAD_X, ry + rh - 1, w - 2 * PAD_X, 1, 228);
+                }
             }
         }
     }

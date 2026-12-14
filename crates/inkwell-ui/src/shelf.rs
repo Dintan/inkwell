@@ -505,49 +505,49 @@ pub fn render_shelf(
         None,
     );
 
-    // Reading Stats circular pill button
-    fill_rounded_rect(buf, stx as f32, sty as f32, stw as f32, sth as f32, (sth as f32) * 0.5, 236);
-    stroke_rounded_rect(buf, stx as f32, sty as f32, stw as f32, sth as f32, (sth as f32) * 0.5, 1.5, 192);
-    draw_stats_icon(buf, (stx + stw / 2) as f32, (sty + sth / 2) as f32, 13.0, 24);
+    // Reading Stats architectural icon button
+    fill_rounded_rect(buf, stx as f32, sty as f32, stw as f32, sth as f32, 12.0, 242);
+    stroke_rounded_rect(buf, stx as f32, sty as f32, stw as f32, sth as f32, 12.0, 1.2, 196);
+    draw_stats_icon(buf, (stx + stw / 2) as f32, (sty + sth / 2) as f32, 13.0, 22);
 
-    // Refresh circular pill button
+    // Refresh architectural icon button
     let (rx, ry, rw, rh) = layout.refresh_btn;
-    fill_rounded_rect(buf, rx as f32, ry as f32, rw as f32, rh as f32, (rh as f32) * 0.5, 236);
-    stroke_rounded_rect(buf, rx as f32, ry as f32, rw as f32, rh as f32, (rh as f32) * 0.5, 1.5, 192);
-    draw_refresh_icon(buf, (rx + rw / 2) as f32, (ry + rh / 2) as f32, 13.0, 24);
+    fill_rounded_rect(buf, rx as f32, ry as f32, rw as f32, rh as f32, 12.0, 242);
+    stroke_rounded_rect(buf, rx as f32, ry as f32, rw as f32, rh as f32, 12.0, 1.2, 196);
+    draw_refresh_icon(buf, (rx + rw / 2) as f32, (ry + rh / 2) as f32, 13.0, 22);
 
-    // Settings (Aa) circular pill button
+    // Settings (Aa) architectural icon button
     let (sx, sy, sw, sh) = layout.settings_btn;
-    fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, (sh as f32) * 0.5, 236);
-    stroke_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, (sh as f32) * 0.5, 1.5, 192);
-    draw_ui_text_centered(buf, font, "Aa", sx + sw / 2, sy + (sh - 26) / 2, 26.0, 18, None);
+    fill_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, 12.0, 242);
+    stroke_rounded_rect(buf, sx as f32, sy as f32, sw as f32, sh as f32, 12.0, 1.2, 196);
+    draw_ui_text_centered(buf, font, "Aa", sx + sw / 2, sy + (sh - 25) / 2, 25.0, 18, None);
 
-    // --- Floating Search & Filter Pill Row ---
+    // --- Architectural Search & Editorial Filter Row ---
     let (qbx, qby, qbw, qbh) = layout.search_btn;
-    let pill_r = (qbh as f32) * 0.5;
+    let field_r = 10.0;
     if state.search_query.is_empty() {
-        fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, pill_r, 238);
-        stroke_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, pill_r, 1.5, 192);
-        draw_search_icon(buf, (qbx + 28) as f32, (qby + qbh / 2) as f32, 9.5, 95);
+        fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, 242);
+        stroke_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, 1.2, 196);
+        draw_search_icon(buf, (qbx + 26) as f32, (qby + qbh / 2) as f32, 9.5, 96);
         draw_ui_text(
             buf,
             font,
             "Search library...",
-            qbx + 50,
+            qbx + 48,
             qby + (qbh - 22) / 2,
             22.0,
-            110,
-            Some(qbw - 64),
+            106,
+            Some(qbw - 62),
         );
     } else {
-        fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, pill_r, 18);
-        draw_search_icon(buf, (qbx + 28) as f32, (qby + qbh / 2) as f32, 9.5, 255);
-        let max_q_w = (layout.search_clear_btn.0 - qbx - 56).max(60);
+        fill_rounded_rect(buf, qbx as f32, qby as f32, qbw as f32, qbh as f32, field_r, 18);
+        draw_search_icon(buf, (qbx + 26) as f32, (qby + qbh / 2) as f32, 9.5, 255);
+        let max_q_w = (layout.search_clear_btn.0 - qbx - 54).max(60);
         draw_ui_text(
             buf,
             font,
             &state.search_query,
-            qbx + 50,
+            qbx + 48,
             qby + (qbh - 22) / 2,
             22.0,
             255,
@@ -557,35 +557,33 @@ pub fn render_shelf(
         draw_ui_text_centered(buf, font, "×", cx + cw / 2, cy + (ch - 26) / 2, 26.0, 230, None);
     }
 
-    // Currently Reading filter pill
+    // Editorial underlined tab filters (Reading, Authors, Series)
     let reading_active = matches!(state.filter, ShelfFilter::Reading);
-    draw_filter_pill(buf, layout.reading_btn, "Reading", reading_active, font);
+    draw_filter_tab(buf, layout.reading_btn, "Reading", reading_active, font);
 
-    // Authors filter pill
     let (ax, ay, aw, ah) = layout.author_btn;
     let author_active = matches!(state.filter, ShelfFilter::Author(_));
     let author_label = match &state.filter {
         ShelfFilter::Author(name) => name.as_str(),
         _ => "Authors",
     };
-    draw_filter_pill(buf, (ax, ay, aw, ah), author_label, author_active, font);
+    draw_filter_tab(buf, (ax, ay, aw, ah), author_label, author_active, font);
 
-    // Series filter pill
     let (srx, sry, srw, srh) = layout.series_btn;
     let series_active = matches!(state.filter, ShelfFilter::Series(_));
     let series_label = match &state.filter {
         ShelfFilter::Series(name) => name.as_str(),
         _ => "Series",
     };
-    draw_filter_pill(buf, (srx, sry, srw, srh), series_label, series_active, font);
+    draw_filter_tab(buf, (srx, sry, srw, srh), series_label, series_active, font);
 
-    // Sort pill
+    // Sort chip (clean architectural frame)
     let (sox, soy, sow, soh) = layout.sort_btn;
     let sort_label = format!("Sort: {}", state.sort.label());
     draw_filter_pill(buf, (sox, soy, sow, soh), &sort_label, false, font);
 
-    // Subtle whisper divider below top chrome
-    draw_hline(buf, MARGIN_X, TOP_CHROME_H - 2, w - 2 * MARGIN_X, 1, 226);
+    // Crisp editorial divider below top chrome
+    draw_hline(buf, MARGIN_X, TOP_CHROME_H - 2, w - 2 * MARGIN_X, 1, 214);
 
     // --- Empty state ---
     if books.is_empty() {
@@ -872,15 +870,15 @@ pub fn render_shelf(
                 draw_hardcover_spine_crease(buf, cx, cy, cw, ch);
                 stroke_rect(buf, cx, cy, cw, ch, 1, 175);
 
-                // Series Stack top-right dark pill badge ("N books") with 1px white border
+                // Series Stack bottom-right architectural badge ("N books") so top cover art stays unobstructed
                 if is_stack {
                     let badge_text = format!("{} books", book.stack_count);
                     let badge_tw = measure_ui_text(font, &badge_text, 14.0);
                     let badge_w = (badge_tw + 18).clamp(58, (cw - 16).max(58));
                     let badge_h = 24;
                     let badge_x = cx + cw - badge_w - 8;
-                    let badge_y = cy + 8;
-                    let badge_r = (badge_h as f32) * 0.5;
+                    let badge_y = cy + ch - badge_h - 8;
+                    let badge_r = 6.0;
                     fill_rounded_rect(
                         buf,
                         badge_x as f32,
@@ -888,7 +886,7 @@ pub fn render_shelf(
                         badge_w as f32,
                         badge_h as f32,
                         badge_r,
-                        22,
+                        20,
                     );
                     stroke_rounded_rect(
                         buf,
@@ -897,7 +895,7 @@ pub fn render_shelf(
                         badge_w as f32,
                         badge_h as f32,
                         badge_r,
-                        1.0,
+                        1.5,
                         255,
                     );
                     draw_ui_text_centered(
@@ -972,7 +970,6 @@ pub fn render_shelf(
 
                 let min_rule_y = author_y + (author_sz as i32) + 10;
                 let rule_y = (slot_y + slot_h - 8).max(min_rule_y);
-                fill_rounded_rect(buf, meta_x as f32, rule_y as f32, meta_w as f32, 4.0, 2.0, 228);
                 let progress_frac = if book.finished {
                     1.0
                 } else if book.progress_percent > 0 {
@@ -982,15 +979,35 @@ pub fn render_shelf(
                 } else {
                     0.0
                 };
+                // Only draw the reading progress track on books that have been started
                 if progress_frac > 0.0 {
+                    fill_rounded_rect(buf, meta_x as f32, rule_y as f32, meta_w as f32, 3.0, 1.5, 224);
                     let filled_w = ((meta_w as f32) * progress_frac).max(10.0).min(meta_w as f32);
-                    fill_rounded_rect(buf, meta_x as f32, rule_y as f32, filled_w, 4.0, 2.0, 24);
+                    fill_rounded_rect(buf, meta_x as f32, rule_y as f32, filled_w, 3.0, 1.5, 20);
                 }
             }
         }
     }
 
     render_footer(buf, &layout, page, total_pages, last_read, font);
+}
+
+fn draw_filter_tab(
+    buf: &mut GrayBuffer,
+    rect: (i32, i32, i32, i32),
+    label: &str,
+    active: bool,
+    font: Option<&UiFont>,
+) {
+    let (x, y, w, h) = rect;
+    let ty = y + (h - 22) / 2;
+    if active {
+        draw_ui_text_centered_bold(buf, font, label, x + w / 2, ty, 22.0, 16, Some(w - 12));
+        let tw = crate::draw::measure_ui_text_bold(font, label, 22.0).min(w - 16);
+        fill_rect(buf, x + (w - tw) / 2, y + h - 4, tw, 3, 18);
+    } else {
+        draw_ui_text_centered(buf, font, label, x + w / 2, ty, 22.0, 76, Some(w - 12));
+    }
 }
 
 fn draw_filter_pill(
@@ -1001,7 +1018,7 @@ fn draw_filter_pill(
     font: Option<&UiFont>,
 ) {
     let (x, y, w, h) = rect;
-    let r = (h as f32) * 0.5;
+    let r = 10.0;
     if active {
         fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 18);
         draw_ui_text_centered(
@@ -1009,23 +1026,23 @@ fn draw_filter_pill(
             font,
             label,
             x + w / 2,
-            y + (h - 22) / 2,
-            22.0,
+            y + (h - 21) / 2,
+            21.0,
             255,
-            Some(w - 24),
+            Some(w - 20),
         );
     } else {
-        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 238);
-        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.5, 192);
+        fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 242);
+        stroke_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, r, 1.2, 196);
         draw_ui_text_centered(
             buf,
             font,
             label,
             x + w / 2,
-            y + (h - 22) / 2,
-            22.0,
+            y + (h - 21) / 2,
+            21.0,
             28,
-            Some(w - 24),
+            Some(w - 20),
         );
     }
 }
@@ -1042,31 +1059,31 @@ fn render_footer(
     let h = buf.height as i32;
     let footer_top = h - FOOTER_H;
 
-    // Clean white dock + subtle whisper divider
-    draw_hline(buf, 0, footer_top, w, 1, 224);
+    // Clean white dock + inset editorial hairline
+    draw_hline(buf, MARGIN_X, footer_top, w - 2 * MARGIN_X, 1, 218);
 
-    // Rounded [ < Prev ] pill
+    // Architectural [ ‹ Prev ] button
     let (px, py, pw, ph) = layout.prev_btn;
-    let r = (ph as f32) * 0.5;
+    let r = 10.0;
     let has_prev = page > 0;
-    fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, if has_prev { 238 } else { 248 });
-    stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, 1.5, if has_prev { 192 } else { 228 });
-    let prev_ink = if has_prev { 22 } else { 180 };
+    fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, if has_prev { 242 } else { 250 });
+    stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, r, 1.2, if has_prev { 190 } else { 232 });
+    let prev_ink = if has_prev { 22 } else { 176 };
     draw_chevron_icon(buf, (px + 34) as f32, (py + ph / 2) as f32, 9.0, false, prev_ink);
-    draw_ui_text_centered(buf, font, "Prev", px + pw / 2 + 10, py + (ph - 23) / 2, 23.0, prev_ink, None);
+    draw_ui_text_centered(buf, font, "Prev", px + pw / 2 + 10, py + (ph - 22) / 2, 22.0, prev_ink, None);
 
     // Page indicator between Prev pill and Last-Read cover
     let page_str = format!("{} / {}", page + 1, total_pages);
     let page_cx = (px + pw + layout.last_read_btn.0) / 2;
     draw_ui_text_centered(buf, font, &page_str, page_cx, py + (ph - 22) / 2, 22.0, 96, None);
 
-    // Rounded [ Next > ] pill
+    // Architectural [ Next › ] button
     let (nx, ny, nw, nh) = layout.next_btn;
     let has_next = page + 1 < total_pages;
-    fill_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, if has_next { 238 } else { 248 });
-    stroke_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, 1.5, if has_next { 192 } else { 228 });
-    let next_ink = if has_next { 22 } else { 180 };
-    draw_ui_text_centered(buf, font, "Next", nx + nw / 2 - 10, ny + (nh - 23) / 2, 23.0, next_ink, None);
+    fill_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, if has_next { 242 } else { 250 });
+    stroke_rounded_rect(buf, nx as f32, ny as f32, nw as f32, nh as f32, r, 1.2, if has_next { 190 } else { 232 });
+    let next_ink = if has_next { 22 } else { 176 };
+    draw_ui_text_centered(buf, font, "Next", nx + nw / 2 - 10, ny + (nh - 22) / 2, 22.0, next_ink, None);
     draw_chevron_icon(buf, (nx + nw - 34) as f32, (ny + nh / 2) as f32, 9.0, true, next_ink);
 
     // Elevated Last-Read Book Cover centered on the bottom dock (Kindle quick-resume)

@@ -2058,7 +2058,7 @@ pub fn render_page(
     for img_item in &page.images {
         if let Ok(decoded) = image::load_from_memory(&img_item.bytes) {
             let resized = decoded
-                .resize_exact(img_item.width, img_item.height, FilterType::Triangle)
+                .resize_exact(img_item.width, img_item.height, FilterType::CatmullRom)
                 .to_luma8();
             let bw = buf.width as i32;
             let bh = buf.height as i32;
