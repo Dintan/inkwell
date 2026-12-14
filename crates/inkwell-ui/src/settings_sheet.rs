@@ -4,13 +4,12 @@
 
 use crate::draw::{
     clamp_rect, draw_hline, draw_modern_toggle, draw_slider,
-    draw_ui_text, draw_ui_text_centered, draw_ui_text_right, fill_rounded_rect,
-    fill_top_rounded_rect, stroke_rounded_rect, stroke_top_rounded_rect, UiFont,
+    draw_ui_text_centered, draw_ui_text_right, fill_rounded_rect,
+    stroke_rounded_rect, UiFont,
 };
 use inkwell_core::{GrayBuffer, ReaderSettings, Rect};
 
 const SHEET_H: i32 = 604;
-const SHEET_RADIUS: f32 = 28.0;
 const PAD_X: i32 = 38;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -394,9 +393,6 @@ pub fn render_shelf_settings_sheet(
     let h = buf.height as i32;
     let l = compute_shelf_settings_layout(buf.width, buf.height);
 
-    fill_top_rounded_rect(buf, 0.0, l.top as f32, w as f32, (h - l.top) as f32, SHEET_RADIUS, 255);
-    stroke_top_rounded_rect(buf, 0.0, l.top as f32, w as f32, (h - l.top) as f32, SHEET_RADIUS, 2.0, 170);
-
     crate::theme::draw_sheet_frame(buf, l.top);
 
     crate::draw::draw_ui_text_bold(buf, font, "Settings", PAD_X, l.top + 42, 28.0, crate::theme::INK, None);
@@ -451,18 +447,25 @@ pub fn render_shelf_settings_sheet(
         );
         draw_segment_pill(buf, l.grid_3x3, "10", settings.shelf_list_rows == 10, font);
     } else {
-        draw_segment_pill(buf, l.grid_2x2, "2×2", settings.shelf_grid == 4, font);
+        let landscape = w > h;
+        draw_segment_pill(
+            buf,
+            l.grid_2x2,
+            if landscape { "4×1" } else { "2×2" },
+            settings.shelf_grid == 4,
+            font,
+        );
         draw_segment_pill(
             buf,
             l.grid_3x2,
-            "3×2",
+            if landscape { "4×2" } else { "3×2" },
             settings.shelf_grid != 4 && settings.shelf_grid != 9 && settings.shelf_grid != 12,
             font,
         );
         draw_segment_pill(
             buf,
             l.grid_3x3,
-            "4×3",
+            if landscape { "6×2" } else { "4×3" },
             settings.shelf_grid == 9 || settings.shelf_grid == 12,
             font,
         );
@@ -471,8 +474,8 @@ pub fn render_shelf_settings_sheet(
     // Row 2: Brightness
     let b_val = settings.brightness.min(24);
     let b_label_y = l.brightness_slider.1 - 52;
-    draw_ui_text(buf, font, "Brightness", PAD_X, b_label_y, 24.0, 20, None);
-    draw_ui_text_right(buf, font, &format!("{} / 24", b_val), w - PAD_X, b_label_y, 22.0, 90, None);
+    crate::draw::draw_ui_text_bold(buf, font, "Brightness", PAD_X, b_label_y, 24.0, crate::theme::INK, None);
+    draw_ui_text_right(buf, font, &format!("{} / 24", b_val), w - PAD_X, b_label_y, 22.0, crate::theme::INK, None);
     draw_slider(buf, l.brightness_slider.0, l.brightness_slider.1, l.brightness_slider.2, b_val, 24);
 
     // Row 3: Dark Mode | Portrait/Landscape | WiFi | Upload | Sleep Cover

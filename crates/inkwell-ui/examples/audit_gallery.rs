@@ -3,9 +3,12 @@ use inkwell_ui::fictionary::{render_fictionary_card, render_footnote_card, Ficti
 use inkwell_ui::filter_sheet::{render_filter_sheet, FilterKind, FilterOption};
 use inkwell_ui::keyboard::render_keyboard;
 use inkwell_ui::reader_hud::{render_book_colophon, render_reader_hud, ReaderHudState};
-use inkwell_ui::settings_sheet::render_shelf_settings_sheet;
+use inkwell_ui::settings_sheet::{
+    render_settings_sheet_ex, render_shelf_settings_sheet, SettingsTab,
+};
 use inkwell_ui::shelf::{render_shelf, ShelfFilter, ShelfGrid, ShelfSort, ShelfState, ShelfViewMode};
 use inkwell_ui::stats_sheet::{render_stats_sheet, DayBar, ReadingStatsView, StatsBookRow};
+use inkwell_ui::toc_sheet::{render_toc_sheet, TocRow};
 use inkwell_ui::wifi_sheet::{render_wifi_sheet, WifiRow};
 use inkwell_ui::UiFont;
 use std::path::PathBuf;
@@ -245,5 +248,168 @@ fn main() {
         save_png(&buf, &out_dir.join("12_colophon.png"));
     }
 
-    println!("Rendered 12 UI audit screenshots to {}", out_dir.display());
+    // === LANDSCAPE (1448 x 1072) GALLERY ===
+    let lw = DEFAULT_HEIGHT; // 1448
+    let lh = DEFAULT_WIDTH;  // 1072
+
+    // LS-01. Shelf Grid (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        let state = ShelfState {
+            clock_text: "12:31".into(),
+            battery_percent: 94,
+            ..Default::default()
+        };
+        render_shelf(&mut buf, &books, &state, Some(&books[0]), false, f);
+        save_png(&buf, &out_dir.join("ls_01_shelf_grid.png"));
+    }
+
+    // LS-02. Shelf List with Series Stacks (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        let state = ShelfState {
+            view_mode: ShelfViewMode::List,
+            clock_text: "12:31".into(),
+            battery_percent: 94,
+            ..Default::default()
+        };
+        render_shelf(&mut buf, &books, &state, Some(&books[0]), false, f);
+        save_png(&buf, &out_dir.join("ls_02_shelf_list.png"));
+    }
+
+    // LS-03. Series Filter Sheet (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        let opts = vec![
+            FilterOption { label: "A Song of Ice and Fire".into(), count: 5 },
+            FilterOption { label: "Dune".into(), count: 6 },
+            FilterOption { label: "Red Rising Saga".into(), count: 6 },
+            FilterOption { label: "Star Wars: Fate of the Jedi".into(), count: 9 },
+            FilterOption { label: "The Cosmere / Stormlight Archive".into(), count: 5 },
+            FilterOption { label: "The Expanse".into(), count: 9 },
+            FilterOption { label: "The Lord of the Rings".into(), count: 4 },
+            FilterOption { label: "The Sun Eater".into(), count: 7 },
+        ];
+        render_filter_sheet(&mut buf, FilterKind::Series, &opts, Some("The Sun Eater"), "", 0, f);
+        save_png(&buf, &out_dir.join("ls_03_series_filter.png"));
+    }
+
+    // LS-04. Reader HUD (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        let hud = ReaderHudState {
+            book_title: "Empire of Silence".into(),
+            book_author: "Christopher Ruocchio".into(),
+            chapter_title: "Chapter 14: The Quiet of Emesh".into(),
+            chapter_index: 13,
+            chapter_count: 58,
+            page_in_chapter: 4,
+            pages_in_chapter: 18,
+            page_in_book: 214,
+            pages_in_book: 612,
+            book_percent: 35,
+            battery_percent: 94,
+            hud_visible: true,
+            is_bookmarked: true,
+            clock_text: "12:31".into(),
+            chapter_tick_fracs: vec![0.12, 0.28, 0.45, 0.62, 0.78, 0.91],
+            jump_back_label: Some("p. 198".into()),
+            scrubber_preview: Some("Ch 14 · p. 214".into()),
+            est_chapter_minutes: Some(19),
+            ..Default::default()
+        };
+        render_reader_hud(&mut buf, &hud, f);
+        save_png(&buf, &out_dir.join("ls_04_reader_hud.png"));
+    }
+
+    // LS-05. TOC Sheet (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        let rows: Vec<TocRow> = (0..12)
+            .map(|i| TocRow {
+                label: format!("Chapter {}: The Quiet of Emesh", i + 1),
+                chapter_index: i,
+                start_page: i * 18 + 2,
+            })
+            .collect();
+        render_toc_sheet(&mut buf, f, &rows, 3, 0);
+        save_png(&buf, &out_dir.join("ls_05_toc.png"));
+    }
+
+    // LS-06 & LS-07. Reader Settings Type & Display (Landscape)
+    {
+        let settings = ReaderSettings::default();
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        render_settings_sheet_ex(&mut buf, &settings, SettingsTab::Type, true, true, true, f);
+        save_png(&buf, &out_dir.join("ls_06_settings_type.png"));
+
+        let mut buf2 = GrayBuffer::new(lw, lh, 255);
+        render_settings_sheet_ex(&mut buf2, &settings, SettingsTab::Display, true, true, true, f);
+        save_png(&buf2, &out_dir.join("ls_07_settings_display.png"));
+    }
+
+    // LS-08. Shelf Settings (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        let settings = ReaderSettings::default();
+        render_shelf_settings_sheet(&mut buf, &settings, "IBM Plex Sans", true, Some("http://192.168.3.139:8000"), f);
+        save_png(&buf, &out_dir.join("ls_08_shelf_settings.png"));
+    }
+
+    // LS-09. Reading Journal / Stats (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        let view = ReadingStatsView {
+            today_minutes: 48,
+            today_pages: 34,
+            streak_days: 12,
+            books_finished: 18,
+            total_minutes_all_time: 4260,
+            pages_per_hour: 44,
+            last_7_days: vec![
+                DayBar { label: "Mon".into(), minutes: 35, pages: 24 },
+                DayBar { label: "Tue".into(), minutes: 62, pages: 44 },
+                DayBar { label: "Wed".into(), minutes: 0, pages: 0 },
+                DayBar { label: "Thu".into(), minutes: 45, pages: 31 },
+                DayBar { label: "Fri".into(), minutes: 80, pages: 58 },
+                DayBar { label: "Sat".into(), minutes: 52, pages: 37 },
+                DayBar { label: "Today".into(), minutes: 48, pages: 34 },
+            ],
+            recent_books: vec![
+                StatsBookRow { title: "Empire of Silence".into(), author: "Christopher Ruocchio".into(), progress_percent: 42, total_seconds_read: 14400, finished: false },
+                StatsBookRow { title: "Howling Dark".into(), author: "Christopher Ruocchio".into(), progress_percent: 100, total_seconds_read: 43200, finished: true },
+                StatsBookRow { title: "Outcast".into(), author: "Aaron Allston".into(), progress_percent: 18, total_seconds_read: 5400, finished: false },
+            ],
+        };
+        render_stats_sheet(&mut buf, &view, f);
+        save_png(&buf, &out_dir.join("ls_09_stats_sheet.png"));
+    }
+
+    // LS-10. Wi-Fi Sheet (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        let nets = vec![
+            WifiRow { ssid: "Home_5G".into(), signal: -52, secured: true, connected: true, saved: true },
+            WifiRow { ssid: "Guest_Network".into(), signal: -68, secured: true, connected: false, saved: true },
+            WifiRow { ssid: "CoffeeShop_Free".into(), signal: -80, secured: false, connected: false, saved: false },
+        ];
+        render_wifi_sheet(&mut buf, true, Some("Home_5G"), Some("192.168.3.139"), None, &nets, 0, f);
+        save_png(&buf, &out_dir.join("ls_10_wifi_sheet.png"));
+    }
+
+    // LS-11. Keyboard (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        render_keyboard(&mut buf, "Sun Eater", 7, f);
+        save_png(&buf, &out_dir.join("ls_11_keyboard.png"));
+    }
+
+    // LS-12. Colophon (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 255);
+        render_book_colophon(&mut buf, "Empire of Silence", "Christopher Ruocchio", 612, 744, 5, Some(4.4), f);
+        save_png(&buf, &out_dir.join("ls_12_colophon.png"));
+    }
+
+    println!("Rendered 24 UI audit screenshots (12 Portrait + 12 Landscape) to {}", out_dir.display());
 }
