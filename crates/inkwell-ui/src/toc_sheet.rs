@@ -200,8 +200,10 @@ fn render_drawer_footer(
     let page_str = format!("Page {} of {}", page + 1, total_pages);
     draw_ui_text_bold(buf, font, &page_str, PAD_X, footer_text_y, 20.0, crate::theme::INK, None);
 
-    crate::theme::draw_nav_button(buf, l.prev_btn, "Prev", false, page > 0, font);
-    crate::theme::draw_nav_button(buf, l.next_btn, "Next", true, page + 1 < total_pages, font);
+    if total_pages > 1 {
+        crate::theme::draw_nav_button(buf, l.prev_btn, "Prev", false, page > 0, font);
+        crate::theme::draw_nav_button(buf, l.next_btn, "Next", true, page + 1 < total_pages, font);
+    }
 }
 
 /// Render the Brutalist × Bauhaus Table of Contents drawer over `buf`.

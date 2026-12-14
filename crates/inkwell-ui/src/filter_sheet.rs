@@ -225,12 +225,15 @@ pub fn render_filter_sheet(
         }
     }
 
-    // Footer navigation
+    // Footer navigation (hide Prev/Next when everything fits on 1 page)
     let footer_top = h - FOOTER_H;
     draw_hline(buf, MARGIN_X, footer_top, w - 2 * MARGIN_X, 2, crate::theme::BORDER);
 
     let (_, py, _, ph) = l.prev_btn;
-    crate::theme::draw_nav_button(buf, l.prev_btn, "Prev", false, page > 0, font);
+    if total_pages > 1 {
+        crate::theme::draw_nav_button(buf, l.prev_btn, "Prev", false, page > 0, font);
+        crate::theme::draw_nav_button(buf, l.next_btn, "Next", true, page + 1 < total_pages, font);
+    }
     draw_ui_text_centered(
         buf,
         font,
@@ -241,7 +244,6 @@ pub fn render_filter_sheet(
         crate::theme::INK,
         None,
     );
-    crate::theme::draw_nav_button(buf, l.next_btn, "Next", true, page + 1 < total_pages, font);
 }
 
 fn hit_test_with_rect(

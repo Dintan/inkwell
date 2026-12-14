@@ -402,27 +402,21 @@ pub fn render_shelf(
     let bat_label_w = measure_ui_text(font, &bat_label, 19.0);
     let status_left = bat_icon_x - 8 - bat_label_w;
 
-    let count_str = format!("{} books", books.len());
-    let drilled_in = matches!(state.filter, ShelfFilter::Series(_) | ShelfFilter::Author(_));
+    let finished_count = books.iter().filter(|b| b.finished).count();
+    let count_str = if books.len() == 1 {
+        "1 book".to_string()
+    } else {
+        format!("{} books", books.len())
+    };
+    let context_meta = if finished_count > 0 && !matches!(state.filter, ShelfFilter::All | ShelfFilter::Reading) {
+        format!("{count_str} · {finished_count} read")
+    } else {
+        count_str.clone()
+    };
+    let drilled_in = !matches!(state.filter, ShelfFilter::All);
     if drilled_in {
         // Row 1: clean navigation bar — only `‹ Library` on left + status/icons on right
         crate::theme::draw_nav_button(buf, layout.back_btn, "Library", false, true, font);
-    } else if matches!(state.filter, ShelfFilter::Reading) {
-        crate::theme::draw_nav_button(buf, layout.back_btn, "Library", false, true, font);
-        let group_x = layout.back_btn.0 + layout.back_btn.2 + 18;
-        let avail_w = (status_left - 20 - group_x).max(0);
-        if avail_w > 40 {
-            draw_ui_text_bold(
-                buf,
-                font,
-                "Reading",
-                group_x,
-                layout.back_btn.1 + (layout.back_btn.3 - 32) / 2,
-                32.0,
-                crate::theme::INK,
-                Some(avail_w),
-            );
-        }
     } else {
         let title_y = 28;
         draw_ui_text_bold(buf, font, "Library", MARGIN_X, title_y, 38.0, crate::theme::INK, None);
@@ -477,18 +471,20 @@ pub fn render_shelf(
     draw_ui_text_centered_bold(buf, font, "Aa", sx + sw / 2, sy + (sh - 25) / 2, 25.0, aa_ink, None);
 
     if drilled_in {
-        // Row 2 (Drilled-in Series / Author Context Bar): full-width title + count on left,
-        // crisp `All Series` / `All Authors` switcher + `Sort` on right — zero clutter!
-        let (group_title, switch_label) = match &state.filter {
-            ShelfFilter::Series(s) => (s.as_str(), "All Series"),
-            ShelfFilter::Author(a) => (a.as_str(), "All Authors"),
-            _ => ("Library", "Series"),
+        // Row 2 (Context Bar): full-width title + progress summary on left, ONLY `Sort` on right.
+        // No redundant `All Series` / `All Authors` / duplicate `Reading` buttons!
+        let group_title = match &state.filter {
+            ShelfFilter::Series(s) => s.as_str(),
+            ShelfFilter::Author(a) => a.as_str(),
+            ShelfFilter::Reading => "Currently Reading",
+            ShelfFilter::All => "Library",
         };
         let row2_y = layout.sort_btn.1;
         let row2_h = layout.sort_btn.3;
-        let avail_w = (layout.series_btn.0 - 18 - MARGIN_X).max(120);
-        let count_w = measure_ui_text(font, &count_str, 20.0);
-        let max_title_w = (avail_w - count_w - 16).max(80);
+        let right_edge = layout.sort_btn.0 - 20;
+        let avail_w = (right_edge - MARGIN_X).max(120);
+        let meta_w = measure_ui_text(font, &context_meta, 20.0);
+        let max_title_w = (avail_w - meta_w - 18).max(120);
         draw_ui_text_bold(
             buf,
             font,
@@ -500,20 +496,24 @@ pub fn render_shelf(
             Some(max_title_w),
         );
         let actual_title_w = measure_ui_text_bold(font, group_title, 30.0).min(max_title_w);
-        if MARGIN_X + actual_title_w + 14 + count_w <= layout.series_btn.0 - 12 {
+        if MARGIN_X + actual_title_w + 16 + meta_w <= right_edge {
             draw_ui_text(
                 buf,
                 font,
-                &count_str,
-                MARGIN_X + actual_title_w + 14,
+                &context_meta,
+                MARGIN_X + actual_title_w + 16,
                 row2_y + (row2_h - 20) / 2 + 2,
                 20.0,
                 crate::theme::INK_MUTED,
                 None,
             );
         }
-        draw_filter_pill(buf, layout.series_btn, switch_label, false, font);
-        let sort_label = format!("Sort: {}", state.sort.label());
+        // Contextual sort label: inside a Series, "Series" order reads naturally as "Order"
+        let sort_name = match (&state.filter, state.sort) {
+            (ShelfFilter::Series(_), ShelfSort::Series) => "Order",
+            (_, s) => s.label(),
+        };
+        let sort_label = format!("Sort: {sort_name}");
         draw_filter_pill(buf, layout.sort_btn, &sort_label, false, font);
     } else {
         // --- Crisp E-Ink Search Input & Filter Row ---
@@ -992,15 +992,17 @@ fn render_footer(
     // Clean white dock + crisp 2px solid black rule
     draw_hline(buf, MARGIN_X, footer_top, w - 2 * MARGIN_X, 2, crate::theme::BORDER);
 
-    let (px, py, pw, ph) = layout.prev_btn;
-    crate::theme::draw_nav_button(buf, layout.prev_btn, "Prev", false, page > 0, font);
+    if total_pages > 1 {
+        let (px, py, pw, ph) = layout.prev_btn;
+        crate::theme::draw_nav_button(buf, layout.prev_btn, "Prev", false, page > 0, font);
 
-    // Page indicator between Prev button and Last-Read cover
-    let page_str = format!("Page {} of {}", page + 1, total_pages);
-    let page_cx = (px + pw + layout.last_read_btn.0) / 2;
-    draw_ui_text_centered_bold(buf, font, &page_str, page_cx, py + (ph - 21) / 2, 21.0, crate::theme::INK, None);
+        // Page indicator between Prev button and Last-Read cover
+        let page_str = format!("Page {} of {}", page + 1, total_pages);
+        let page_cx = (px + pw + layout.last_read_btn.0) / 2;
+        draw_ui_text_centered_bold(buf, font, &page_str, page_cx, py + (ph - 21) / 2, 21.0, crate::theme::INK, None);
 
-    crate::theme::draw_nav_button(buf, layout.next_btn, "Next", true, page + 1 < total_pages, font);
+        crate::theme::draw_nav_button(buf, layout.next_btn, "Next", true, page + 1 < total_pages, font);
+    }
 
     // Last-Read Book Cover centered on the bottom dock (crisp white halo + 2px black border, zero shadow)
     if let Some(book) = last_read {
@@ -1046,7 +1048,7 @@ fn hit_test_with_rect(
             clamp_rect(layout.back_btn, width, height),
         ));
     }
-    let drilled_in = matches!(state.filter, ShelfFilter::Series(_) | ShelfFilter::Author(_));
+    let drilled_in = !matches!(state.filter, ShelfFilter::All);
     if !drilled_in {
         if !state.search_query.is_empty() && in_rect(layout.search_clear_btn, ix, iy) {
             return Some((
@@ -1072,6 +1074,12 @@ fn hit_test_with_rect(
                 clamp_rect(layout.author_btn, width, height),
             ));
         }
+        if in_rect(layout.series_btn, ix, iy) {
+            return Some((
+                ShelfAction::OpenSeriesFilter,
+                clamp_rect(layout.series_btn, width, height),
+            ));
+        }
     }
     if in_rect(layout.stats_btn, ix, iy) {
         return Some((
@@ -1090,14 +1098,6 @@ fn hit_test_with_rect(
             ShelfAction::OpenSettings,
             clamp_rect(layout.settings_btn, width, height),
         ));
-    }
-    if in_rect(layout.series_btn, ix, iy) {
-        let action = if matches!(state.filter, ShelfFilter::Author(_)) {
-            ShelfAction::OpenAuthorFilter
-        } else {
-            ShelfAction::OpenSeriesFilter
-        };
-        return Some((action, clamp_rect(layout.series_btn, width, height)));
     }
     if in_rect(layout.sort_btn, ix, iy) {
         return Some((
