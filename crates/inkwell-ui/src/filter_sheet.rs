@@ -215,7 +215,11 @@ pub fn render_filter_sheet(
                 None,
             );
 
-            if !selected {
+            let next_selected = options
+                .get(start + slot + 1)
+                .and_then(|n| active_value.map(|v| v.eq_ignore_ascii_case(&n.label)))
+                .unwrap_or(false);
+            if !selected && !next_selected && start + slot + 1 < end {
                 draw_hline(buf, MARGIN_X, ry + l.row_h - 1, w - 2 * MARGIN_X, 1, crate::theme::RULE_SUBTLE);
             }
         }

@@ -244,8 +244,8 @@ pub fn draw_badge(
     }
 }
 
-/// Draw a high-contrast active row frame: crisp 2px solid black border on pure white + 5px solid
-/// black left accent bar (zero dithered gray wash!).
+/// Draw a high-contrast active row frame: crisp 2px solid black border on pure white + inset 5px
+/// solid black left accent bar (zero dithered gray wash!).
 pub fn draw_active_row_frame(buf: &mut GrayBuffer, x: i32, y: i32, w: i32, h: i32) {
     fill_rounded_rect(buf, x as f32, y as f32, w as f32, h as f32, RADIUS_BTN, BG);
     stroke_rounded_rect(
@@ -258,7 +258,7 @@ pub fn draw_active_row_frame(buf: &mut GrayBuffer, x: i32, y: i32, w: i32, h: i3
         BORDER_W,
         BORDER,
     );
-    fill_rect(buf, x, y + 6, 6, (h - 12).max(12), INK);
+    fill_rect(buf, x + 2, y + 6, 5, (h - 12).max(12), INK);
 }
 
 /// Helper for crisp section kicker labels (bold pure black).

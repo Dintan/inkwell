@@ -629,7 +629,7 @@ pub fn render_shelf(
 
                 // Right-aligned Series Stack pill or progress badge + rating
                 let stack_pill = if is_stack {
-                    let label = format!("{} books >", book.stack_count);
+                    let label = format!("{} books ›", book.stack_count);
                     let pw = (measure_ui_text(font, &label, 18.0) + 28).max(118);
                     Some((label, pw))
                 } else {

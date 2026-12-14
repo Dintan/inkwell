@@ -1279,7 +1279,7 @@ pub fn render_book_colophon(
     );
 
     // Two centered modern pills: < Back to Book | Return to Library
-    draw_hud_pill(buf, layout.back_btn, "< Back to Book", false, font);
+    draw_hud_pill(buf, layout.back_btn, "‹ Back to Book", false, font);
     draw_hud_pill(buf, layout.library_btn, "Return to Library", true, font);
 }
 

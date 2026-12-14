@@ -9,7 +9,6 @@ use inkwell_core::{GrayBuffer, Rect};
 pub const TOC_ROWS_PER_PAGE: usize = 12;
 
 const PANEL_TOP_Y: i32 = 132;
-const SHEET_RADIUS: f32 = 24.0;
 const TOP_BORDER_H: i32 = 24;
 const HEADER_RAIL_H: i32 = 64;
 const FOOTER_RAIL_H: i32 = 76;

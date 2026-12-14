@@ -217,8 +217,6 @@ pub fn render_wifi_sheet(
         Some(sw - 60),
     );
 
-    draw_hline(buf, MARGIN_X, l.list_top - 4, w - 2 * MARGIN_X, 1, 228);
-
     // Paginated network list
     let total_pages = networks.len().div_ceil(WIFI_ROWS_PER_PAGE).max(1);
     let page = page.min(total_pages - 1);
@@ -333,7 +331,11 @@ pub fn render_wifi_sheet(
                 font,
             );
 
-            if !row.connected {
+            let next_connected = networks
+                .get(start + slot + 1)
+                .map(|n| n.connected)
+                .unwrap_or(false);
+            if !row.connected && !next_connected && start + slot + 1 < end {
                 draw_hline(buf, MARGIN_X, row_y + l.row_h - 1, w - 2 * MARGIN_X, 1, crate::theme::RULE_SUBTLE);
             }
         }

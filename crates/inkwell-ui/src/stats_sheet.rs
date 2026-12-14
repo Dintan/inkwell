@@ -181,7 +181,7 @@ fn render_kpi_card(
     }
     crate::theme::draw_card_frame(buf, x, y, w, h);
     if kicker == "TODAY" {
-        crate::draw::fill_rect(buf, x + 2, y + 2, (w - 4).max(8), 4, crate::theme::INK);
+        crate::draw::fill_rect(buf, x + 8, y + 2, (w - 16).max(8), 4, crate::theme::INK);
     }
 
     let pad_x = if landscape { 20 } else { 18 };
@@ -318,7 +318,7 @@ pub fn render_stats_sheet(buf: &mut GrayBuffer, view: &ReadingStatsView, font: O
         l.margin_x,
         l.chart_header_y,
         section_size,
-        96,
+        crate::theme::INK,
         Some(content_w / 2),
     );
 
@@ -458,10 +458,10 @@ pub fn render_stats_sheet(buf: &mut GrayBuffer, view: &ReadingStatsView, font: O
         l.margin_x,
         l.recent_header_y,
         section_size,
-        96,
+        crate::theme::INK,
         Some(content_w),
     );
-    draw_hline(buf, l.margin_x, l.list_top - 4, content_w, 1, 228);
+    draw_hline(buf, l.margin_x, l.list_top - 4, content_w, 2, crate::theme::BORDER);
 
     if view.recent_books.is_empty() {
         draw_ui_text_centered(
