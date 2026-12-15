@@ -25,6 +25,15 @@ impl FontFamilyFaces {
         }
     }
 
+    fn has_exact(&self, bold: bool, italic: bool) -> bool {
+        match (bold, italic) {
+            (false, false) => self.regular.is_some(),
+            (false, true) => self.italic.is_some(),
+            (true, false) => self.bold.is_some(),
+            (true, true) => self.bold_italic.is_some(),
+        }
+    }
+
     fn resolve(&self, bold: bool, italic: bool) -> Option<&[u8]> {
         match (bold, italic) {
             (true, true) => self
@@ -208,7 +217,13 @@ impl FontStore {
         self.resolve_exact_family_inner(preferred_list, bold, italic, text, true)
     }
 
-    fn find_family_entry<'a>(&'a self, candidate: &str, embedded_only: bool) -> Option<&'a FontFamilyFaces> {
+    fn find_family_entry<'a>(
+        &'a self,
+        candidate: &str,
+        bold: bool,
+        italic: bool,
+        embedded_only: bool,
+    ) -> Option<&'a FontFamilyFaces> {
         let key = normalize_family_key(candidate);
         if key.is_empty() {
             return None;
@@ -221,16 +236,30 @@ impl FontStore {
         if embedded_only {
             return None;
         }
-        // Prefix match for system/Kindle font variants (e.g. CSS `Helvetica` ->
-        // Kindle's `Helvetica LT` / `Helvetica LT 65 Medium`, or `Caecilia` -> `Caecilia LT`).
-        if let Some((_, fam)) = self
-            .families
-            .iter()
-            .find(|(k, _)| k.starts_with(&key) && key.len() >= 5)
-        {
-            return Some(fam);
+        // Deterministic prefix match (sorted by key length, preferring families that
+        // actually contain the requested `(bold, italic)` face so an italic-only split
+        // family can never hijack an upright heading).
+        let pick_best = |prefix: &str| -> Option<&'a FontFamilyFaces> {
+            let mut matches: Vec<(&String, &FontFamilyFaces)> = self
+                .families
+                .iter()
+                .filter(|(k, _)| k.starts_with(prefix))
+                .collect();
+            matches.sort_by(|(ka, fa), (kb, fb)| {
+                fb.has_exact(bold, italic)
+                    .cmp(&fa.has_exact(bold, italic))
+                    .then_with(|| ka.len().cmp(&kb.len()))
+                    .then_with(|| ka.cmp(kb))
+            });
+            matches.into_iter().next().map(|(_, f)| f)
+        };
+
+        if key.len() >= 5 {
+            if let Some(fam) = pick_best(&key) {
+                return Some(fam);
+            }
         }
-        // Common CSS sans-serif aliases when exact family isn't installed
+        // Common CSS sans-serif/serif aliases when exact family isn't installed
         let aliases: &[&str] = match key.as_str() {
             "helvetica" | "helveticaneue" | "arial" => &["helvetica", "amazonember", "firasans"],
             "futura" => &["futura", "amazonember", "firasans"],
@@ -239,7 +268,7 @@ impl FontStore {
             _ => &[],
         };
         for alias in aliases {
-            if let Some((_, fam)) = self.families.iter().find(|(k, _)| k.starts_with(alias)) {
+            if let Some(fam) = pick_best(alias) {
                 return Some(fam);
             }
         }
@@ -259,7 +288,7 @@ impl FontStore {
             if candidate.is_empty() {
                 continue;
             }
-            if let Some(fam) = self.find_family_entry(candidate, embedded_only) {
+            if let Some(fam) = self.find_family_entry(candidate, bold, italic, embedded_only) {
                 if let Some(bytes) = fam.resolve(bold, italic) {
                     if font_covers_text(bytes, text) {
                         return Some((candidate, bytes));
@@ -286,7 +315,7 @@ impl FontStore {
                 if candidate.is_empty() {
                     continue;
                 }
-                if let Some(fam) = self.find_family_entry(candidate, false) {
+                if let Some(fam) = self.find_family_entry(candidate, bold, italic, false) {
                     if let Some(bytes) = fam.resolve(bold, italic) {
                         if sample_text.map_or(true, |t| font_covers_text(bytes, t)) {
                             return Some(bytes);
@@ -364,7 +393,8 @@ fn inspect_font_metadata(bytes: &[u8], filename_stem: &str) -> (String, bool, bo
         if let Some(fam) = ot_family {
             let trimmed = fam.trim();
             if !trimmed.is_empty() {
-                return (trimmed.to_string(), bold, italic);
+                let (clean_fam, name_bold, name_italic) = clean_font_family_style_suffix(trimmed);
+                return (clean_fam, bold || name_bold, italic || name_italic);
             }
         }
         return (fn_family, bold, italic);
@@ -373,11 +403,53 @@ fn inspect_font_metadata(bytes: &[u8], filename_stem: &str) -> (String, bool, bo
     (fn_family, fn_bold, fn_italic)
 }
 
-/// Parse filenames like `IBMPlexSerif-Regular`, `BitterPro-BoldItalic`, `Alegreya-Italic`.
+/// Strip trailing Linotype/Kindle weight & style tokens from OpenType family names
+/// (e.g. `"Helvetica LT 65 Medium"`, `"Helvetica LT 66 Medium Italic"`, `"Helvetica LT 75 Bold"`,
+/// `"Helvetica LT 76 Bold Italic"` -> all group cleanly under `"Helvetica LT"` with proper flags).
+fn clean_font_family_style_suffix(raw: &str) -> (String, bool, bool) {
+    let mut tokens: Vec<&str> = raw.split_whitespace().collect();
+    let mut bold = false;
+    let mut italic = false;
+
+    while tokens.len() > 1 {
+        let last = tokens[tokens.len() - 1];
+        let lower = last.to_ascii_lowercase();
+        if matches!(lower.as_str(), "italic" | "oblique" | "slanted") {
+            italic = true;
+            tokens.pop();
+        } else if matches!(
+            lower.as_str(),
+            "bold" | "semibold" | "demibold" | "extrabold" | "black" | "heavy"
+        ) {
+            bold = true;
+            tokens.pop();
+        } else if matches!(lower.as_str(), "regular" | "medium" | "roman" | "book" | "normal") {
+            tokens.pop();
+        } else if last.len() == 2 && last.chars().all(|c| c.is_ascii_digit()) {
+            // Linotype Univers/Helvetica/Caecilia weight codes: 65/66 Medium, 75/76 Bold
+            if let Ok(code) = last.parse::<u32>() {
+                if code >= 70 {
+                    bold = true;
+                }
+                if code % 2 == 0 {
+                    italic = true;
+                }
+            }
+            tokens.pop();
+        } else {
+            break;
+        }
+    }
+
+    (tokens.join(" "), bold, italic)
+}
+
+/// Parse filenames like `IBMPlexSerif-Regular`, `BitterPro-BoldItalic`, `Helvetica_LT_75_Bold`.
 fn parse_filename_stem(stem: &str) -> (String, bool, bool) {
+    let lower_all = stem.to_ascii_lowercase();
     let (base, suffix) = match stem.rsplit_once('-') {
         Some((b, s)) => (b, s.to_ascii_lowercase()),
-        None => (stem, String::new()),
+        None => (stem, lower_all.clone()),
     };
 
     let bold = suffix.contains("bold") || suffix.contains("semibold") || suffix.contains("black");
@@ -407,4 +479,38 @@ fn prettify_camel_family(s: &str) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_linotype_helvetica_and_caecilia_variants() {
+        assert_eq!(
+            clean_font_family_style_suffix("Helvetica LT 65 Medium"),
+            ("Helvetica LT".to_string(), false, false)
+        );
+        assert_eq!(
+            clean_font_family_style_suffix("Helvetica LT 66 Medium Italic"),
+            ("Helvetica LT".to_string(), false, true)
+        );
+        assert_eq!(
+            clean_font_family_style_suffix("Helvetica LT 75 Bold"),
+            ("Helvetica LT".to_string(), true, false)
+        );
+        assert_eq!(
+            clean_font_family_style_suffix("Helvetica LT 76 Bold Italic"),
+            ("Helvetica LT".to_string(), true, true)
+        );
+        assert_eq!(
+            clean_font_family_style_suffix("Caecilia LT 75 Bold"),
+            ("Caecilia LT".to_string(), true, false)
+        );
+        // Never strip a single-word family name
+        assert_eq!(
+            clean_font_family_style_suffix("Heavy"),
+            ("Heavy".to_string(), false, false)
+        );
+    }
 }
