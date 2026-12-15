@@ -722,26 +722,58 @@ fn skip_to_semicolon(parser: &mut Parser<'_, '_>) {
 }
 
 fn extract_font_family(vals: &[String]) -> Option<String> {
-    // Take the first family before a comma; skip generic fallbacks like serif/sans-serif
-    let mut parts = Vec::new();
+    // Preserve all non-generic font families in CSS fallback order (e.g.
+    // `Eurostile LT Std Ext Two, Microgramma Pro, Helvetica, sans-serif` ->
+    // `"Eurostile LT Std Ext Two, Microgramma Pro, Helvetica"`), so if the first
+    // family isn't embedded in the EPUB, the typesetter can match the second.
+    let mut families: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+
+    let flush = |parts: &mut Vec<&str>, out: &mut Vec<String>| {
+        let joined = parts.join(" ").trim().to_string();
+        parts.clear();
+        if joined.is_empty() {
+            return;
+        }
+        let lower = joined.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "serif"
+                | "sans-serif"
+                | "monospace"
+                | "cursive"
+                | "fantasy"
+                | "system-ui"
+                | "ui-serif"
+                | "ui-sans-serif"
+                | "inherit"
+                | "initial"
+                | "unset"
+        ) {
+            return;
+        }
+        if !out.iter().any(|f| f.eq_ignore_ascii_case(&joined)) {
+            out.push(joined);
+        }
+    };
+
     for v in vals {
         if v == "," {
-            break;
+            flush(&mut current, &mut families);
+        } else {
+            let cleaned = v.trim_matches('"').trim_matches('\'').trim();
+            if !cleaned.is_empty() {
+                current.push(cleaned);
+            }
         }
-        parts.push(v.trim_matches('"').trim_matches('\'').trim());
     }
-    let joined = parts.join(" ").trim().to_string();
-    if joined.is_empty() {
-        return None;
+    flush(&mut current, &mut families);
+
+    if families.is_empty() {
+        None
+    } else {
+        Some(families.join(", "))
     }
-    let lower = joined.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "inherit"
-    ) {
-        return None;
-    }
-    Some(joined)
 }
 
 fn extract_font_url(vals: &[String]) -> Option<String> {
@@ -823,5 +855,32 @@ fn parse_font_size_em(s: &str) -> Option<f32> {
         "x-large" => Some(1.45),
         "xx-large" => Some(1.8),
         _ => parse_length_em(&lower),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_css_font_family_fallback_stack() {
+        let mut sheet = CssStyleSheet::default();
+        sheet.parse_css(
+            r#"
+            @charset "UTF-8";
+            @font-face { font-family: Microgramma Pro; src: url(font_rsrcAAX.otf); }
+            .ch-num { font-family: Eurostile LT Std Ext Two, Microgramma Pro, Helvetica, sans-serif; }
+            .generic-only { font-family: serif, sans-serif; }
+            "#,
+        );
+        assert_eq!(sheet.font_faces.len(), 1);
+        assert_eq!(sheet.font_faces[0].family, "Microgramma Pro");
+        let decl = sheet.resolve("p", &["ch-num"], None);
+        assert_eq!(
+            decl.font_family.as_deref(),
+            Some("Eurostile LT Std Ext Two, Microgramma Pro, Helvetica")
+        );
+        let generic = sheet.resolve("p", &["generic-only"], None);
+        assert!(generic.font_family.is_none());
     }
 }

@@ -517,9 +517,13 @@ pub fn paginate_chapter(
                 let allow_hyphenate = settings.hyphenate
                     && matches!(style.align, TextAlign::Justify | TextAlign::Left);
 
-                // Allow embedded display fonts on centered epigraphs/titles, but always let the
-                // user's chosen reading font control normal body prose across all books.
-                let allow_embedded_font = style.align == TextAlign::Center;
+                // Allow embedded display fonts on centered, uppercase, enlarged, or tracked
+                // title/subtitle/epigraph paragraphs, while letting the user's chosen reading
+                // font control normal body prose across all books.
+                let allow_embedded_font = style.align == TextAlign::Center
+                    || style.uppercase
+                    || style.font_size_em >= 1.08
+                    || style.letter_spacing_em >= 0.04;
                 let active_hyphenator = if allow_hyphenate {
                     hyphenator.as_ref()
                 } else {
@@ -1640,23 +1644,45 @@ fn layout_text_block<'a>(
     let mut items: Vec<KpItem> = Vec::new();
 
     for span in spans {
-        let requested_family = if allow_embedded_font {
-            span.font_family
-                .as_deref()
-                .or(style.font_family.as_deref())
-        } else {
-            None
-        };
         let check_text = if span.uppercase || style.uppercase || span.small_caps {
             span.text.to_uppercase()
         } else {
             span.text.clone()
         };
-        let (span_family, font_bytes) = if let Some(pref) = requested_family {
-            if let Some(bytes) =
-                fonts.resolve_exact_for_text(pref, span.bold, span.italic, &check_text)
+        let (span_family, font_bytes) = if allow_embedded_font {
+            if let Some(pref) = span
+                .font_family
+                .as_deref()
+                .or(style.font_family.as_deref())
             {
-                (Some(pref), bytes)
+                if let Some((matched, bytes)) =
+                    fonts.resolve_exact_family_for_text(pref, span.bold, span.italic, &check_text)
+                {
+                    (Some(matched), bytes)
+                } else if let Some(bytes) =
+                    fonts.resolve(None, &settings.font_family, span.bold, span.italic)
+                {
+                    (None, bytes)
+                } else {
+                    continue;
+                }
+            } else if let Some(bytes) =
+                fonts.resolve(None, &settings.font_family, span.bold, span.italic)
+            {
+                (None, bytes)
+            } else {
+                continue;
+            }
+        } else if span.font_family.is_some() && span.font_family != style.font_family {
+            // Even inside normal body paragraphs, honor explicit inline `<span>` overrides
+            // that target a book-embedded display font (e.g. Sun Eater chapter lead-ins).
+            if let Some((matched, bytes)) = fonts.resolve_exact_embedded_for_text(
+                span.font_family.as_deref().unwrap_or(""),
+                span.bold,
+                span.italic,
+                &check_text,
+            ) {
+                (Some(matched), bytes)
             } else if let Some(bytes) =
                 fonts.resolve(None, &settings.font_family, span.bold, span.italic)
             {
@@ -1696,7 +1722,16 @@ fn layout_text_block<'a>(
 
         // Standard Ebooks micro-typography pass: curly quotes, true ellipses, em-dashes,
         // and hair-spaced adjacent quotation marks (zero-alloc fast path when already clean).
-        let normalized_text = normalize_book_typography(&span.text);
+        // If an embedded display font is active and lacks a typogrified glyph (e.g. curly quote),
+        // keep the original text so the display font never shows `.notdef` tofu.
+        let normalized_text = {
+            let candidate = normalize_book_typography(&span.text);
+            if span_family.is_some() && !fonts::font_covers_text(font_bytes, &candidate) {
+                std::borrow::Cow::Borrowed(span.text.as_str())
+            } else {
+                candidate
+            }
+        };
 
         // Handle explicit `\n` line breaks inside spans
         let sub_lines: Vec<&str> = normalized_text.split('\n').collect();

@@ -170,7 +170,9 @@ impl FontStore {
         self.resolve_for_text(preferred, fallback_body, bold, italic, None)
     }
 
-    /// Resolve font bytes strictly from `preferred` ONLY if it covers every glyph in `text`.
+    /// Resolve font bytes strictly from `preferred` (which may be a comma-separated CSS
+    /// fallback stack like `"Eurostile LT Std Ext Two, Microgramma Pro"`) ONLY if a matching
+    /// family covers every glyph in `text`.
     pub fn resolve_exact_for_text(
         &self,
         preferred: &str,
@@ -178,14 +180,60 @@ impl FontStore {
         italic: bool,
         text: &str,
     ) -> Option<&[u8]> {
-        let key = normalize_family_key(preferred);
-        let fam = self.families.get(&key)?;
-        let bytes = fam.resolve(bold, italic)?;
-        if font_covers_text(bytes, text) {
-            Some(bytes)
-        } else {
-            None
+        self.resolve_exact_family_for_text(preferred, bold, italic, text)
+            .map(|(_, bytes)| bytes)
+    }
+
+    /// Resolve both the matched concrete family name and font bytes from a comma-separated
+    /// CSS `font-family` stack, returning the first registered family that covers `text`.
+    pub fn resolve_exact_family_for_text<'a, 'b>(
+        &'a self,
+        preferred_list: &'b str,
+        bold: bool,
+        italic: bool,
+        text: &str,
+    ) -> Option<(&'b str, &'a [u8])> {
+        self.resolve_exact_family_inner(preferred_list, bold, italic, text, false)
+    }
+
+    /// Like `resolve_exact_family_for_text`, but restricts matches to book-embedded `@font-face`
+    /// fonts (used for inline `<span>` display accents inside body paragraphs).
+    pub fn resolve_exact_embedded_for_text<'a, 'b>(
+        &'a self,
+        preferred_list: &'b str,
+        bold: bool,
+        italic: bool,
+        text: &str,
+    ) -> Option<(&'b str, &'a [u8])> {
+        self.resolve_exact_family_inner(preferred_list, bold, italic, text, true)
+    }
+
+    fn resolve_exact_family_inner<'a, 'b>(
+        &'a self,
+        preferred_list: &'b str,
+        bold: bool,
+        italic: bool,
+        text: &str,
+        embedded_only: bool,
+    ) -> Option<(&'b str, &'a [u8])> {
+        for raw_candidate in preferred_list.split(',') {
+            let candidate = raw_candidate.trim();
+            if candidate.is_empty() {
+                continue;
+            }
+            let key = normalize_family_key(candidate);
+            if let Some(fam) = self.families.get(&key) {
+                if embedded_only && !fam.is_embedded {
+                    continue;
+                }
+                if let Some(bytes) = fam.resolve(bold, italic) {
+                    if font_covers_text(bytes, text) {
+                        return Some((candidate, bytes));
+                    }
+                }
+            }
         }
+        None
     }
 
     /// Resolve font bytes, checking that `preferred` actually contains glyphs for `sample_text`
@@ -198,12 +246,18 @@ impl FontStore {
         italic: bool,
         sample_text: Option<&str>,
     ) -> Option<&[u8]> {
-        if let Some(pref) = preferred {
-            let key = normalize_family_key(pref);
-            if let Some(fam) = self.families.get(&key) {
-                if let Some(bytes) = fam.resolve(bold, italic) {
-                    if sample_text.map_or(true, |t| font_covers_text(bytes, t)) {
-                        return Some(bytes);
+        if let Some(pref_list) = preferred {
+            for raw_candidate in pref_list.split(',') {
+                let candidate = raw_candidate.trim();
+                if candidate.is_empty() {
+                    continue;
+                }
+                let key = normalize_family_key(candidate);
+                if let Some(fam) = self.families.get(&key) {
+                    if let Some(bytes) = fam.resolve(bold, italic) {
+                        if sample_text.map_or(true, |t| font_covers_text(bytes, t)) {
+                            return Some(bytes);
+                        }
                     }
                 }
             }
@@ -223,14 +277,24 @@ impl FontStore {
     }
 }
 
-/// Returns `true` if every non-whitespace character in `text` maps to a non-zero glyph in `bytes`.
-fn font_covers_text(bytes: &[u8], text: &str) -> bool {
+/// Returns `true` if every visible character in `text` maps to a non-zero glyph in `bytes`.
+pub fn font_covers_text(bytes: &[u8], text: &str) -> bool {
     let Some(font) = FontRef::from_index(bytes, 0) else {
         return false;
     };
     let charmap = font.charmap();
     for ch in text.chars() {
-        if ch.is_whitespace() || ch.is_control() || ch == '\u{00AD}' {
+        if ch.is_whitespace()
+            || ch.is_control()
+            || matches!(
+                ch,
+                '\u{00AD}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202F}'
+                    | '\u{2060}'
+                    | '\u{FEFF}'
+            )
+        {
             continue;
         }
         if charmap.map(ch) == 0 {
