@@ -4341,6 +4341,13 @@ impl AppState {
                 }
                 base_dirty = true;
             }
+            SettingsAction::ToggleLandscapeColumns => {
+                self.settings.landscape_two_column = !self.settings.landscape_two_column;
+                self.repaginate_current_chapter(true, Some(hw));
+                self.invalidate_page_cache();
+                self.overlay_backdrop = None;
+                base_dirty = true;
+            }
             SettingsAction::ToggleBookPaperMode => {
                 self.settings.book_paper_mode = !self.settings.book_paper_mode;
                 self.invalidate_page_cache();

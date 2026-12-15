@@ -172,21 +172,27 @@ pub fn paginate_chapter(
 ) -> Vec<RenderedPage> {
     let margin_x = settings.margin_x as f32;
     let margin_y = settings.margin_y as f32;
-    let content_x = margin_x;
     let content_w = (width as f32 - 2.0 * margin_x).max(120.0);
     let content_top = margin_y;
     let content_bottom = (height as f32 - margin_y).max(content_top + 120.0);
     let base_font_px = settings.font_size_px.max(12.0);
     let base_line_h = base_font_px * settings.line_height.max(1.0);
 
-    // Automatic 2-column hardcover spread when landscape (width > height)
+    // 2-column hardcover spread when in landscape and `landscape_two_column` is enabled;
+    // otherwise a single centered page (both in portrait and in landscape 1-Page mode).
     let is_landscape = width > height;
-    let num_cols: usize = if is_landscape { 2 } else { 1 };
-    let col_gap: f32 = if is_landscape { 64.0 } else { 0.0 };
-    let col_w: f32 = if is_landscape {
+    let two_col = is_landscape && settings.landscape_two_column;
+    let num_cols: usize = if two_col { 2 } else { 1 };
+    let col_gap: f32 = if two_col { 64.0 } else { 0.0 };
+    let col_w: f32 = if two_col {
         ((content_w - col_gap) * 0.5).max(120.0)
     } else {
         content_w
+    };
+    let content_x = if two_col {
+        margin_x
+    } else {
+        ((width as f32 - col_w) * 0.5).max(0.0)
     };
     let col_x_for = |col: usize| -> f32 { content_x + (col as f32) * (col_w + col_gap) };
 
@@ -2259,6 +2265,7 @@ pub fn render_page(
 
     // 0. Whisper-subtle center book-gutter fold line on 2-column landscape spreads
     if buf.width > buf.height
+        && settings.landscape_two_column
         && (!page.lines.is_empty()
             || !page.images.is_empty()
             || !page.rules.is_empty()

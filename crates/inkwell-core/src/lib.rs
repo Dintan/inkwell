@@ -383,6 +383,9 @@ pub struct ReaderSettings {
     /// Landscape reading & UI orientation (`false` = portrait, `true` = landscape rotated 90° CW).
     #[serde(default)]
     pub landscape: bool,
+    /// In landscape reading mode, render a 2-page open-book spread (`true`) or a single full-width page (`false`).
+    #[serde(default = "default_true")]
+    pub landscape_two_column: bool,
     /// Reader footer display mode (`0` = Pages+%, `1` = Ch time left, `2` = Book time left, `3` = Hidden).
     #[serde(default)]
     pub footer_mode: u8,
@@ -434,6 +437,7 @@ impl Default for ReaderSettings {
             shelf_grid: 6,
             shelf_list_rows: 8,
             landscape: false,
+            landscape_two_column: true,
             footer_mode: 0,
             wifi_enabled: true,
             book_paper_mode: true,

@@ -69,6 +69,7 @@ pub enum SettingsAction {
     SetWarmth(u8),
     ToggleDarkMode,
     ToggleLandscape,
+    ToggleLandscapeColumns,
     ToggleWifi,
     ToggleUploadServer,
     ToggleBookPaperMode,
@@ -109,6 +110,7 @@ struct SheetLayout {
     paper_btn: (i32, i32, i32, i32),
     dark_btn: (i32, i32, i32, i32),
     rotate_btn: (i32, i32, i32, i32),
+    spread_btn: Option<(i32, i32, i32, i32)>,
     wifi_btn: (i32, i32, i32, i32),
     sleep_cover_btn: (i32, i32, i32, i32),
 }
@@ -226,11 +228,19 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
     let act_y = disp_row_y[act_row_idx] + (disp_row_h[act_row_idx] - act_h) / 2;
     let act_gap = 10;
     let act_total_w = w - 2 * PAD_X;
-    let act_w = ((act_total_w - 4 * act_gap) / 5).max(96);
+    let show_spread = width > height;
+    let btn_count = if show_spread { 6 } else { 5 };
+    let act_w = ((act_total_w - (btn_count - 1) * act_gap) / btn_count).max(96);
     let paper_btn = (PAD_X, act_y, act_w, act_h);
     let dark_btn = (paper_btn.0 + act_w + act_gap, act_y, act_w, act_h);
     let rotate_btn = (dark_btn.0 + act_w + act_gap, act_y, act_w, act_h);
-    let wifi_btn = (rotate_btn.0 + act_w + act_gap, act_y, act_w, act_h);
+    let (spread_btn, next_x) = if show_spread {
+        let sx = rotate_btn.0 + act_w + act_gap;
+        (Some((sx, act_y, act_w, act_h)), sx + act_w + act_gap)
+    } else {
+        (None, rotate_btn.0 + act_w + act_gap)
+    };
+    let wifi_btn = (next_x, act_y, act_w, act_h);
     let sleep_x = wifi_btn.0 + act_w + act_gap;
     let sleep_cover_btn = (sleep_x, act_y, (w - PAD_X - sleep_x).max(act_w), act_h);
 
@@ -263,6 +273,7 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
         paper_btn,
         dark_btn,
         rotate_btn,
+        spread_btn,
         wifi_btn,
         sleep_cover_btn,
     }
@@ -885,6 +896,19 @@ fn render_display_tab(
         is_landscape,
         font,
     );
+    if let Some(sb) = l.spread_btn {
+        draw_action_pill(
+            buf,
+            sb,
+            if settings.landscape_two_column {
+                "2-Page"
+            } else {
+                "1-Page"
+            },
+            settings.landscape_two_column,
+            font,
+        );
+    }
     draw_action_pill(
         buf,
         l.wifi_btn,
@@ -1158,6 +1182,14 @@ fn hit_test_with_rect(
                     SettingsAction::ToggleLandscape,
                     clamp_rect(l.rotate_btn, width, height),
                 ));
+            }
+            if let Some(sb) = l.spread_btn {
+                if in_rect(sb, ix, iy) {
+                    return Some((
+                        SettingsAction::ToggleLandscapeColumns,
+                        clamp_rect(sb, width, height),
+                    ));
+                }
             }
             if in_rect(l.wifi_btn, ix, iy) {
                 return Some((
