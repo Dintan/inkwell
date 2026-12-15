@@ -4106,8 +4106,15 @@ impl AppState {
                     };
                 }
 
-                // Bottom-right tappable reading-time-left footer cycle
-                if y >= self.height.saturating_sub(68) && x >= self.width / 2 {
+                // Bottom footer tap zone: cycles Page / Ch time left / Book time left / Hidden.
+                // In Paper view the folio is centered, so cover both bottom-center and bottom-right
+                // with a generous 96px bezel-friendly height.
+                let footer_min_x = if self.settings.book_paper_mode {
+                    self.width / 4
+                } else {
+                    self.width / 2
+                };
+                if y >= self.height.saturating_sub(96) && x >= footer_min_x {
                     self.settings.footer_mode = (self.settings.footer_mode + 1) % 4;
                     self.invalidate_page_cache();
                     self.persist_state();

@@ -579,9 +579,9 @@ fn hit_test_with_rect(
     if !state.hud_visible {
         // Tapping footer region cycles footer display mode (includes centered folio in book_paper_mode)
         let footer_rect = if state.book_paper_mode {
-            (w / 4, h - 68, w - w / 4, 68)
+            (w / 4, h - 96, w - w / 4, 96)
         } else {
-            (w / 2, h - 68, w - w / 2, 68)
+            (w / 2, h - 96, w - w / 2, 96)
         };
         if in_rect(footer_rect, ix, iy) {
             return Some((HudAction::CycleFooter, clamp_rect(footer_rect, width, height)));
