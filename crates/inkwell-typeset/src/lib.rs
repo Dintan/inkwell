@@ -517,13 +517,14 @@ pub fn paginate_chapter(
                 let allow_hyphenate = settings.hyphenate
                     && matches!(style.align, TextAlign::Justify | TextAlign::Left);
 
-                // Allow embedded display fonts on centered, uppercase, enlarged, or tracked
-                // title/subtitle/epigraph paragraphs, while letting the user's chosen reading
-                // font control normal body prose across all books.
+                // Allow embedded display fonts on centered, uppercase, enlarged, tracked, or
+                // unindented small-display lead-in paragraphs (e.g. Demon in White's `SILENCE.`),
+                // while letting the user's chosen reading font control normal body prose.
                 let allow_embedded_font = style.align == TextAlign::Center
                     || style.uppercase
                     || style.font_size_em >= 1.08
-                    || style.letter_spacing_em >= 0.04;
+                    || style.letter_spacing_em >= 0.04
+                    || (style.text_indent_em == 0.0 && style.font_size_em <= 0.85);
                 let active_hyphenator = if allow_hyphenate {
                     hyphenator.as_ref()
                 } else {

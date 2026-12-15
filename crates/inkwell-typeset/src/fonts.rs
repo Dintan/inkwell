@@ -208,6 +208,44 @@ impl FontStore {
         self.resolve_exact_family_inner(preferred_list, bold, italic, text, true)
     }
 
+    fn find_family_entry<'a>(&'a self, candidate: &str, embedded_only: bool) -> Option<&'a FontFamilyFaces> {
+        let key = normalize_family_key(candidate);
+        if key.is_empty() {
+            return None;
+        }
+        if let Some(fam) = self.families.get(&key) {
+            if !embedded_only || fam.is_embedded {
+                return Some(fam);
+            }
+        }
+        if embedded_only {
+            return None;
+        }
+        // Prefix match for system/Kindle font variants (e.g. CSS `Helvetica` ->
+        // Kindle's `Helvetica LT` / `Helvetica LT 65 Medium`, or `Caecilia` -> `Caecilia LT`).
+        if let Some((_, fam)) = self
+            .families
+            .iter()
+            .find(|(k, _)| k.starts_with(&key) && key.len() >= 5)
+        {
+            return Some(fam);
+        }
+        // Common CSS sans-serif aliases when exact family isn't installed
+        let aliases: &[&str] = match key.as_str() {
+            "helvetica" | "helveticaneue" | "arial" => &["helvetica", "amazonember", "firasans"],
+            "futura" => &["futura", "amazonember", "firasans"],
+            "palatino" | "palatinolinotype" | "palatinoltstd" => &["palatino"],
+            "caecilia" => &["caecilia"],
+            _ => &[],
+        };
+        for alias in aliases {
+            if let Some((_, fam)) = self.families.iter().find(|(k, _)| k.starts_with(alias)) {
+                return Some(fam);
+            }
+        }
+        None
+    }
+
     fn resolve_exact_family_inner<'a, 'b>(
         &'a self,
         preferred_list: &'b str,
@@ -221,11 +259,7 @@ impl FontStore {
             if candidate.is_empty() {
                 continue;
             }
-            let key = normalize_family_key(candidate);
-            if let Some(fam) = self.families.get(&key) {
-                if embedded_only && !fam.is_embedded {
-                    continue;
-                }
+            if let Some(fam) = self.find_family_entry(candidate, embedded_only) {
                 if let Some(bytes) = fam.resolve(bold, italic) {
                     if font_covers_text(bytes, text) {
                         return Some((candidate, bytes));
@@ -252,8 +286,7 @@ impl FontStore {
                 if candidate.is_empty() {
                     continue;
                 }
-                let key = normalize_family_key(candidate);
-                if let Some(fam) = self.families.get(&key) {
+                if let Some(fam) = self.find_family_entry(candidate, false) {
                     if let Some(bytes) = fam.resolve(bold, italic) {
                         if sample_text.map_or(true, |t| font_covers_text(bytes, t)) {
                             return Some(bytes);
