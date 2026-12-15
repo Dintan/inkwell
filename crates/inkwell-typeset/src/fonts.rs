@@ -423,7 +423,10 @@ fn clean_font_family_style_suffix(raw: &str) -> (String, bool, bool) {
         ) {
             bold = true;
             tokens.pop();
-        } else if matches!(lower.as_str(), "regular" | "medium" | "roman" | "book" | "normal") {
+        } else if matches!(
+            lower.as_str(),
+            "regular" | "medium" | "roman" | "book" | "normal" | "kindle"
+        ) {
             tokens.pop();
         } else if last.len() == 2 && last.chars().all(|c| c.is_ascii_digit()) {
             // Linotype Univers/Helvetica/Caecilia weight codes: 65/66 Medium, 75/76 Bold
@@ -502,6 +505,22 @@ mod tests {
         assert_eq!(
             clean_font_family_style_suffix("Helvetica LT 76 Bold Italic"),
             ("Helvetica LT".to_string(), true, true)
+        );
+        assert_eq!(
+            clean_font_family_style_suffix("Helvetica Neue LT 65 Kindle Medium"),
+            ("Helvetica Neue LT".to_string(), false, false)
+        );
+        assert_eq!(
+            clean_font_family_style_suffix("Helvetica Neue LT 66 Kindle Medium Italic"),
+            ("Helvetica Neue LT".to_string(), false, true)
+        );
+        assert_eq!(
+            clean_font_family_style_suffix("Helvetica Neue LT 75 Kindle Bold"),
+            ("Helvetica Neue LT".to_string(), true, false)
+        );
+        assert_eq!(
+            clean_font_family_style_suffix("Helvetica Neue LT 76 Kindle Bold Italic"),
+            ("Helvetica Neue LT".to_string(), true, true)
         );
         assert_eq!(
             clean_font_family_style_suffix("Caecilia LT 75 Bold"),

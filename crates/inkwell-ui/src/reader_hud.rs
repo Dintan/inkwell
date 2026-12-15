@@ -508,15 +508,21 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
     draw_hud_nav_btn(buf, layout.prev_ch_btn, "Prev Ch", false, font);
     draw_hud_nav_btn(buf, layout.next_ch_btn, "Next Ch", true, font);
 
-    let max_idx = (pages - 1).min(255) as u8;
-    let cur_idx = state.page_in_chapter.min(pages - 1).min(255) as u8;
+    // Plot the scrubber thumb across the whole book (`book_page / book_pages`) so it aligns
+    // with `chapter_tick_fracs` and updates immediately when switching chapters via TOC.
+    let book_frac = if book_pages > 1 {
+        ((book_page - 1) as f32 / (book_pages - 1) as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cur_idx = (book_frac * 255.0).round() as u8;
     draw_chapter_ticked_slider(
         buf,
         layout.scrubber_x,
         layout.scrubber_y,
         layout.scrubber_w,
         cur_idx,
-        max_idx.max(1),
+        255,
         &state.chapter_tick_fracs,
     );
 
@@ -644,14 +650,14 @@ fn hit_test_with_rect(
         ));
     }
 
-    // Scrubber hit box (generous vertical touch target)
+    // Scrubber hit box (generous vertical touch target; maps across whole-book pages)
     if ix >= layout.scrubber_x - 16
         && ix <= layout.scrubber_x + layout.scrubber_w + 16
         && (iy - layout.scrubber_y).abs() <= 32
     {
-        let pages = state.pages_in_chapter.max(1);
+        let book_pages = state.pages_in_book.max(state.pages_in_chapter).max(1);
         let frac = ((ix - layout.scrubber_x) as f32 / (layout.scrubber_w as f32)).clamp(0.0, 1.0);
-        let target = (frac * ((pages - 1) as f32)).round() as usize;
+        let target = (frac * ((book_pages - 1) as f32)).round() as usize;
         let track_rect = (layout.scrubber_x, layout.scrubber_y - 20, layout.scrubber_w, 40);
         return Some((
             HudAction::ScrubPage(target),

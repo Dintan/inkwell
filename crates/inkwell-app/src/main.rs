@@ -4020,30 +4020,50 @@ impl AppState {
                                     }
                                 }
                             }
-                            HudAction::ScrubPage(pg) => {
+                            HudAction::ScrubPage(target_book_pg) => {
                                 self.push_jump_back();
-                                let preview = if let Some(book) = &mut self.active_book {
-                                    let clamped = pg.min(book.pages.len().saturating_sub(1));
-                                    book.page_index = clamped;
-                                    let ch_idx = book.chapter_index;
-                                    let ch_label = book
-                                        .epub
-                                        .chapters
-                                        .get(ch_idx)
-                                        .map(|c| c.title.trim())
-                                        .filter(|t| !t.is_empty())
-                                        .map(|t| t.to_string())
-                                        .unwrap_or_else(|| format!("Ch. {}", ch_idx + 1));
-                                    Some((ch_idx, clamped, ch_label))
-                                } else {
-                                    None
-                                };
-                                if let Some((ch_idx, clamped, ch_label)) = preview {
-                                    let bp = self.book_page_number_for(ch_idx, clamped);
-                                    self.scrubber_preview = Some(format!("{} · p. {}", ch_label, bp));
+                                let resolved = self.active_book.as_ref().map(|book| {
+                                    let (ch_starts, _total) = self.estimate_chapter_pages(book);
+                                    let target_1based = target_book_pg + 1;
+                                    let mut target_ch = 0usize;
+                                    for (idx, &start_pg) in ch_starts.iter().enumerate() {
+                                        if start_pg <= target_1based {
+                                            target_ch = idx;
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                    let offset = target_1based
+                                        .saturating_sub(ch_starts.get(target_ch).copied().unwrap_or(1));
+                                    (target_ch, offset, book.chapter_index)
+                                });
+                                if let Some((target_ch, offset, cur_ch)) = resolved {
+                                    if target_ch != cur_ch {
+                                        self.goto_chapter(target_ch, false, Some(hw));
+                                    }
+                                    let preview = if let Some(book) = &mut self.active_book {
+                                        let clamped = offset.min(book.pages.len().saturating_sub(1));
+                                        book.page_index = clamped;
+                                        let ch_idx = book.chapter_index;
+                                        let ch_label = book
+                                            .epub
+                                            .chapters
+                                            .get(ch_idx)
+                                            .map(|c| c.title.trim())
+                                            .filter(|t| !t.is_empty())
+                                            .map(|t| t.to_string())
+                                            .unwrap_or_else(|| format!("Ch. {}", ch_idx + 1));
+                                        Some((ch_idx, clamped, ch_label))
+                                    } else {
+                                        None
+                                    };
+                                    if let Some((ch_idx, clamped, ch_label)) = preview {
+                                        let bp = self.book_page_number_for(ch_idx, clamped);
+                                        self.scrubber_preview = Some(format!("{} · p. {}", ch_label, bp));
+                                    }
+                                    self.persist_state();
+                                    base_dirty = true;
                                 }
-                                self.persist_state();
-                                base_dirty = true;
                             }
                             HudAction::JumpBack => {
                                 if let Some((ch, pg, _)) = self.jump_back_stack.pop() {
