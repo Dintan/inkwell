@@ -1357,8 +1357,8 @@ fn compute_image_viewer_hud_layout(width: u32, height: u32) -> ImageViewerHudLay
     let h = height as i32;
 
     // Unmistakable top-right Close pill (always visible so exiting is always 1 tap away)
-    let close_w = 136;
-    let close_h = 56;
+    let close_w = 148;
+    let close_h = 64;
     let top_close = (w - close_w - 24, 24, close_w, close_h);
 
     // Centered bottom floating control bar: [ - | 2.0x | + | Rotate | Close ]
@@ -1410,7 +1410,7 @@ pub fn render_image_viewer_hud(
     fill_rect(buf, cx - 2, cy - 2, cw + 4, ch + 4, 255);
     fill_rect(buf, cx, cy, cw, ch, 255);
     stroke_rect(buf, cx, cy, cw, ch, 2, 0);
-    draw_ui_text_centered_bold(buf, font, "× Close", cx + cw / 2, cy + 16, 22.0, 0, Some(cw - 16));
+    draw_ui_text_centered_bold(buf, font, "× Close", cx + cw / 2, cy + 20, 22.0, 0, Some(cw - 16));
 
     if !show_controls {
         return;
@@ -1506,6 +1506,8 @@ pub fn render_image_viewer_hud(
 }
 
 /// Hit-test taps against the image viewer HUD controls.
+/// Uses generous bezel-friendly hit zones extending to the top-right and bottom screen edges
+/// so tapping either Close button never accidentally pans the zoomed image.
 pub fn image_viewer_hud_hit_test(
     width: u32,
     height: u32,
@@ -1515,34 +1517,36 @@ pub fn image_viewer_hud_hit_test(
 ) -> Option<ImageViewerAction> {
     let ix = x as i32;
     let iy = y as i32;
+    let w = width as i32;
+    let h = height as i32;
     let l = compute_image_viewer_hud_layout(width, height);
-    // Generous 12px outer padding around the top-right Close pill
-    let padded_close = (
-        l.top_close.0 - 12,
-        (l.top_close.1 - 12).max(0),
-        l.top_close.2 + 24,
-        l.top_close.3 + 24,
-    );
-    if in_rect(padded_close, ix, iy) {
+
+    // Top-right Close pill: cover the entire top-right corner generously
+    if ix >= l.top_close.0 - 28 && iy <= l.top_close.1 + l.top_close.3 + 28 {
         return Some(ImageViewerAction::Close);
     }
     if !show_controls {
         return None;
     }
-    if in_rect(l.zoom_out, ix, iy) {
-        return Some(ImageViewerAction::ZoomOut);
-    }
-    if in_rect(l.zoom_reset, ix, iy) {
-        return Some(ImageViewerAction::ZoomReset);
-    }
-    if in_rect(l.zoom_in, ix, iy) {
-        return Some(ImageViewerAction::ZoomIn);
-    }
-    if in_rect(l.rotate, ix, iy) {
-        return Some(ImageViewerAction::Rotate);
-    }
-    if in_rect(l.bottom_close, ix, iy) {
-        return Some(ImageViewerAction::Close);
+
+    // Bottom floating toolbar: extend hit band vertically from `bar.y - 22` all the way to `h`
+    let bar_top = l.bar.1 - 22;
+    if iy >= bar_top && iy <= h {
+        if ix >= l.zoom_out.0 - 24 && ix < l.zoom_reset.0 {
+            return Some(ImageViewerAction::ZoomOut);
+        }
+        if ix >= l.zoom_reset.0 && ix < l.zoom_in.0 {
+            return Some(ImageViewerAction::ZoomReset);
+        }
+        if ix >= l.zoom_in.0 && ix < l.rotate.0 {
+            return Some(ImageViewerAction::ZoomIn);
+        }
+        if ix >= l.rotate.0 && ix < l.bottom_close.0 {
+            return Some(ImageViewerAction::Rotate);
+        }
+        if ix >= l.bottom_close.0 && ix <= (l.bottom_close.0 + l.bottom_close.2 + 32).min(w) {
+            return Some(ImageViewerAction::Close);
+        }
     }
     None
 }
@@ -1882,5 +1886,38 @@ mod tests {
             scrubber_preview_pill_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state, None, None),
             None
         );
+    }
+
+    #[test]
+    fn image_viewer_hud_close_and_controls_hit_test() {
+        for &(w, h) in &[(DEFAULT_WIDTH, DEFAULT_HEIGHT), (DEFAULT_HEIGHT, DEFAULT_WIDTH)] {
+            let l = compute_image_viewer_hud_layout(w, h);
+            // Top-right Close (center and very top-right bezel corner)
+            assert_eq!(
+                image_viewer_hud_hit_test(w, h, true, (l.top_close.0 + l.top_close.2 / 2) as u32, (l.top_close.1 + l.top_close.3 / 2) as u32),
+                Some(ImageViewerAction::Close)
+            );
+            assert_eq!(
+                image_viewer_hud_hit_test(w, h, false, w - 2, 2),
+                Some(ImageViewerAction::Close)
+            );
+            // Bottom Close (center and very bottom bezel edge)
+            assert_eq!(
+                image_viewer_hud_hit_test(w, h, true, (l.bottom_close.0 + l.bottom_close.2 / 2) as u32, (l.bottom_close.1 + l.bottom_close.3 / 2) as u32),
+                Some(ImageViewerAction::Close)
+            );
+            assert_eq!(
+                image_viewer_hud_hit_test(w, h, true, (l.bottom_close.0 + l.bottom_close.2 / 2) as u32, h - 2),
+                Some(ImageViewerAction::Close)
+            );
+            assert_eq!(
+                image_viewer_hud_hit_test(w, h, true, (l.zoom_in.0 + l.zoom_in.2 / 2) as u32, (l.zoom_in.1 + l.zoom_in.3 / 2) as u32),
+                Some(ImageViewerAction::ZoomIn)
+            );
+            assert_eq!(
+                image_viewer_hud_hit_test(w, h, true, (l.rotate.0 + l.rotate.2 / 2) as u32, (l.rotate.1 + l.rotate.3 / 2) as u32),
+                Some(ImageViewerAction::Rotate)
+            );
+        }
     }
 }
