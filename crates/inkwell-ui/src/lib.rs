@@ -16,7 +16,10 @@ pub use draw::UiFont;
 pub use fictionary::{FictionaryDb, FictionaryEntry};
 pub use filter_sheet::{FilterKind, FilterOption, FilterSheetAction, FILTER_ROWS_PER_PAGE};
 pub use keyboard::KeyboardAction;
-pub use reader_hud::{ColophonAction, HudAction, ReaderHudState};
+pub use reader_hud::{
+    image_viewer_hud_hit_test, render_image_viewer_hud, ColophonAction, HudAction,
+    ImageViewerAction, ReaderHudState,
+};
 pub use settings_sheet::{MarginPreset, SettingsAction, SettingsTab};
 pub use shelf::{ShelfAction, ShelfFilter, ShelfGrid, ShelfSort, ShelfState, ShelfViewMode};
 pub use stats_sheet::{DayBar, ReadingStatsView, StatsAction, StatsBookRow};

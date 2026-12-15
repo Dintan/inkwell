@@ -39,6 +39,7 @@ pub struct ShapedFragment {
 struct FontMeta {
     opsz: Option<(f32, f32, f32)>, // (min, default, max)
     grad: Option<(f32, f32, f32)>, // (min, default, max)
+    wght: Option<(f32, f32, f32)>, // (min, default, max)
     has_smcp: bool,
     cap_ratio: f32,
 }
@@ -48,6 +49,7 @@ impl Default for FontMeta {
         Self {
             opsz: None,
             grad: None,
+            wght: None,
             has_smcp: false,
             cap_ratio: 0.70,
         }
@@ -99,12 +101,15 @@ fn inspect_font_meta(font_bytes: &[u8]) -> FontMeta {
     if let Some(font) = FontRef::from_index(font_bytes, 0) {
         let opsz_tag = SwashTag::from_be_bytes(*b"opsz");
         let grad_tag = SwashTag::from_be_bytes(*b"GRAD");
+        let wght_tag = SwashTag::from_be_bytes(*b"wght");
         for var in font.variations() {
             let tag = var.tag();
             if tag == opsz_tag {
                 meta.opsz = Some((var.min_value(), var.default_value(), var.max_value()));
             } else if tag == grad_tag {
                 meta.grad = Some((var.min_value(), var.default_value(), var.max_value()));
+            } else if tag == wght_tag {
+                meta.wght = Some((var.min_value(), var.default_value(), var.max_value()));
             }
         }
         let m = font.metrics(&[]);
@@ -292,11 +297,15 @@ fn shape_with_face(
         Feature::new(RbTag::from_bytes(b"kern"), 1, ..),
         Feature::new(RbTag::from_bytes(b"liga"), 1, ..),
         Feature::new(RbTag::from_bytes(b"clig"), 1, ..),
+        Feature::new(RbTag::from_bytes(b"calt"), 1, ..),
+        Feature::new(RbTag::from_bytes(b"pnum"), 1, ..),
     ];
     let features_smcp = [
         Feature::new(RbTag::from_bytes(b"kern"), 1, ..),
         Feature::new(RbTag::from_bytes(b"liga"), 1, ..),
         Feature::new(RbTag::from_bytes(b"clig"), 1, ..),
+        Feature::new(RbTag::from_bytes(b"calt"), 1, ..),
+        Feature::new(RbTag::from_bytes(b"pnum"), 1, ..),
         Feature::new(RbTag::from_bytes(b"smcp"), 1, ..),
     ];
     let features: &[Feature] = if small_caps {
@@ -518,13 +527,17 @@ pub fn rasterize_glyph_hz(
     };
 
     let meta = inspect_font_meta(font_bytes);
-    let mut vars: [Setting<f32>; 2] = [
+    let mut vars: [Setting<f32>; 3] = [
         Setting {
             tag: SwashTag::from_be_bytes(*b"opsz"),
             value: 0.0,
         },
         Setting {
             tag: SwashTag::from_be_bytes(*b"GRAD"),
+            value: 0.0,
+        },
+        Setting {
+            tag: SwashTag::from_be_bytes(*b"wght"),
             value: 0.0,
         },
     ];
@@ -549,6 +562,27 @@ pub fn rasterize_glyph_hz(
             var_count += 1;
         }
     }
+    // Variable font optical weight (`wght` axis, e.g. Literata, Newsreader, Source Serif 4):
+    // thickens stems natively like Kobo/Kindle Bold without distorting counter shapes.
+    let used_wght_axis = if bold_level > 0 {
+        if let Some((min_v, def_v, max_v)) = meta.wght {
+            if max_v > def_v + 15.0 {
+                let wght_val = (def_v + (bold_level.min(5) as f32) * 36.0).clamp(min_v, max_v);
+                vars[var_count] = Setting {
+                    tag: SwashTag::from_be_bytes(*b"wght"),
+                    value: wght_val,
+                };
+                var_count += 1;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
 
     let mut scaler = scale_ctx
         .builder(font)
@@ -578,10 +612,39 @@ pub fn rasterize_glyph_hz(
         return;
     }
 
-    let carta_lut = build_carta_lut(bold_level, font_size_px, dark_mode, meta.grad.is_some());
+    // When the variable `wght` axis already provided real optical weight, keep gamma gentle.
+    let lut_bold = if used_wght_axis {
+        bold_level.min(1)
+    } else {
+        bold_level
+    };
+    let carta_lut = build_carta_lut(lut_bold, font_size_px, dark_mode, meta.grad.is_some());
     let mut alpha = Vec::with_capacity(image.data.len());
     for &raw in &image.data {
         alpha.push(carta_lut[raw as usize]);
+    }
+
+    // FreeType/Adobe-style horizontal subpixel stem darkening for static fonts at bold_level >= 2:
+    // thickens thin vertical stems crisply on 300-PPI Carta without bloating baselines or serifs.
+    if !used_wght_axis && bold_level >= 2 && w >= 2 && h >= 1 {
+        let size_ease = (1.0 - ((font_size_px - 44.0).clamp(0.0, 40.0) / 80.0)).clamp(0.45, 1.0);
+        let strength = (((bold_level.min(5) - 1) as f32) * 0.13 * size_ease).clamp(0.0, 0.48);
+        let wu = w as usize;
+        let hu = h as usize;
+        let mut thickened = alpha.clone();
+        for row in 0..hu {
+            let base = row * wu;
+            for col in 0..wu {
+                let c = alpha[base + col] as f32;
+                let left = if col > 0 { alpha[base + col - 1] as f32 } else { 0.0 };
+                let right = if col + 1 < wu { alpha[base + col + 1] as f32 } else { 0.0 };
+                let neighbor = left.max(right);
+                if neighbor > c {
+                    thickened[base + col] = (c + (neighbor - c) * strength).round().min(255.0) as u8;
+                }
+            }
+        }
+        alpha = thickened;
     }
 
     let cached = CachedGlyph {

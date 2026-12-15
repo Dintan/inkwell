@@ -2,7 +2,36 @@
 
 use anyhow::{Context, Result};
 use image::imageops::FilterType;
-use inkwell_core::GrayBuffer;
+use inkwell_core::{GrayBuffer, Rect};
+
+/// Geometry and clamped pan state returned by [`render_image_viewer`].
+#[derive(Debug, Clone, Copy)]
+pub struct ImageViewport {
+    pub clamped_pan_x: i32,
+    pub clamped_pan_y: i32,
+    pub max_pan_x: i32,
+    pub max_pan_y: i32,
+    pub image_rect: Rect,
+    pub minimap_rect: Option<Rect>,
+}
+
+impl Default for ImageViewport {
+    fn default() -> Self {
+        Self {
+            clamped_pan_x: 0,
+            clamped_pan_y: 0,
+            max_pan_x: 0,
+            max_pan_y: 0,
+            image_rect: Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            },
+            minimap_rect: None,
+        }
+    }
+}
 
 /// Decode JPEG/PNG (or other enabled `image` formats) cover bytes and master them for
 /// 300-PPI 16-level Carta e-ink:
@@ -124,8 +153,24 @@ pub fn render_image_zoomed(
     pan_x: i32,
     pan_y: i32,
 ) -> Result<()> {
+    let zoom = if zoom_2x { 2.0 } else { 1.0 };
+    render_image_viewer(img_bytes, buf, zoom, pan_x, pan_y, false, false).map(|_| ())
+}
+
+/// Stock-Kindle-parity full-screen image viewer renderer with arbitrary `1.0×..=4.0×` zoom,
+/// optional 90° clockwise rotation (ideal for wide fantasy/galaxy maps), exact clamped pan,
+/// and a bottom-right Picture-in-Picture minimap showing the active viewport slice.
+pub fn render_image_viewer(
+    img_bytes: &[u8],
+    buf: &mut GrayBuffer,
+    zoom: f32,
+    pan_x: i32,
+    pan_y: i32,
+    rotated_90: bool,
+    show_minimap: bool,
+) -> Result<ImageViewport> {
     if buf.width == 0 || buf.height == 0 {
-        return Ok(());
+        return Ok(ImageViewport::default());
     }
 
     let expected_len = (buf.width as usize) * (buf.height as usize);
@@ -133,12 +178,17 @@ pub fn render_image_zoomed(
         buf.pixels.resize(expected_len, 255);
     }
 
-    let img = image::load_from_memory(img_bytes)
+    let decoded = image::load_from_memory(img_bytes)
         .context("failed to decode full-screen image bytes")?;
+    let img = if rotated_90 {
+        decoded.rotate90()
+    } else {
+        decoded
+    };
     let (src_w, src_h) = (img.width().max(1), img.height().max(1));
 
     let fit_scale = ((buf.width as f32) / (src_w as f32)).min((buf.height as f32) / (src_h as f32));
-    let zoom = if zoom_2x { 2.0f32 } else { 1.0f32 };
+    let zoom = zoom.clamp(1.0, 4.0);
     let target_w = ((src_w as f32) * fit_scale * zoom).round().max(1.0) as u32;
     let target_h = ((src_h as f32) * fit_scale * zoom).round().max(1.0) as u32;
 
@@ -150,20 +200,22 @@ pub fn render_image_zoomed(
     let raw = gray.as_raw();
 
     // Compute centered crop + clamped pan window.
-    let (src_x, dst_x, copy_w) = if gray.width() <= buf.width {
-        (0u32, (buf.width - gray.width()) / 2, gray.width())
+    let (src_x, dst_x, copy_w, clamped_pan_x, max_pan_x) = if gray.width() <= buf.width {
+        (0u32, (buf.width - gray.width()) / 2, gray.width(), 0i32, 0i32)
     } else {
         let overflow = (gray.width() - buf.width) as i32;
-        let sx = (overflow / 2 + pan_x).clamp(0, overflow) as u32;
-        (sx, 0u32, buf.width)
+        let half = overflow / 2;
+        let sx = (half + pan_x).clamp(0, overflow);
+        (sx as u32, 0u32, buf.width, sx - half, half.max(1))
     };
 
-    let (src_y, dst_y, copy_h) = if gray.height() <= buf.height {
-        (0u32, (buf.height - gray.height()) / 2, gray.height())
+    let (src_y, dst_y, copy_h, clamped_pan_y, max_pan_y) = if gray.height() <= buf.height {
+        (0u32, (buf.height - gray.height()) / 2, gray.height(), 0i32, 0i32)
     } else {
         let overflow = (gray.height() - buf.height) as i32;
-        let sy = (overflow / 2 + pan_y).clamp(0, overflow) as u32;
-        (sy, 0u32, buf.height)
+        let half = overflow / 2;
+        let sy = (half + pan_y).clamp(0, overflow);
+        (sy as u32, 0u32, buf.height, sy - half, half.max(1))
     };
 
     // Edge-matched matte when letterboxed/pillarboxed.
@@ -236,7 +288,112 @@ pub fn render_image_zoomed(
 
     // 3. 64×64 blue-noise 16-level e-ink halftoning over the visible image region.
     buf.dither_4bit_rect(dst_x, dst_y, copy_w, copy_h);
-    Ok(())
+
+    // 4. Picture-in-Picture Minimap (stock Kindle parity) when zoomed in.
+    let minimap_rect = if show_minimap && zoom > 1.05 && buf.width >= 320 && buf.height >= 320 {
+        let max_box = 188.0f32.min((buf.width.min(buf.height) as f32) * 0.22);
+        let mm_scale = (max_box / (src_w as f32)).min(max_box / (src_h as f32));
+        let mm_w = ((src_w as f32) * mm_scale).round().clamp(48.0, max_box) as u32;
+        let mm_h = ((src_h as f32) * mm_scale).round().clamp(48.0, max_box) as u32;
+        let mm_x = buf.width.saturating_sub(mm_w + 28);
+        let mm_y = buf.height.saturating_sub(mm_h + 112);
+
+        // Outer 2px white halo + 2px pure-black frame for crisp legibility on any background.
+        fill_rect_raw(
+            buf,
+            mm_x.saturating_sub(4),
+            mm_y.saturating_sub(4),
+            mm_w + 8,
+            mm_h + 8,
+            255,
+        );
+        fill_rect_raw(
+            buf,
+            mm_x.saturating_sub(2),
+            mm_y.saturating_sub(2),
+            mm_w + 4,
+            mm_h + 4,
+            0,
+        );
+
+        let thumb = img
+            .resize_exact(mm_w, mm_h, FilterType::Triangle)
+            .to_luma8();
+        let tr = thumb.as_raw();
+        for ty in 0..mm_h {
+            let dst_row = (mm_y + ty) as usize * stride + mm_x as usize;
+            let src_row = (ty as usize) * (mm_w as usize);
+            for tx in 0..mm_w as usize {
+                // Slightly lighten minimap outside viewport so the active box pops.
+                let v = tone_lut[tr[src_row + tx] as usize];
+                buf.pixels[dst_row + tx] = v.saturating_add(28).min(250);
+            }
+        }
+        buf.dither_4bit_rect(mm_x, mm_y, mm_w, mm_h);
+
+        // Compute active viewport rectangle inside the minimap.
+        let vx = mm_x + ((src_x as f32 / gw as f32) * mm_w as f32).round() as u32;
+        let vy = mm_y + ((src_y as f32 / gh as f32) * mm_h as f32).round() as u32;
+        let vw = ((copy_w as f32 / gw as f32) * mm_w as f32)
+            .round()
+            .clamp(12.0, mm_w as f32) as u32;
+        let vh = ((copy_h as f32 / gh as f32) * mm_h as f32)
+            .round()
+            .clamp(12.0, mm_h as f32) as u32;
+        let vx = vx.min(mm_x + mm_w.saturating_sub(vw));
+        let vy = vy.min(mm_y + mm_h.saturating_sub(vh));
+
+        // High-contrast double stroke: 2px black outer + 1px white inner viewport indicator.
+        stroke_rect_raw(buf, vx, vy, vw, vh, 2, 0);
+        if vw > 6 && vh > 6 {
+            stroke_rect_raw(buf, vx + 2, vy + 2, vw - 4, vh - 4, 1, 255);
+        }
+
+        Some(Rect {
+            x: mm_x,
+            y: mm_y,
+            w: mm_w,
+            h: mm_h,
+        })
+    } else {
+        None
+    };
+
+    Ok(ImageViewport {
+        clamped_pan_x,
+        clamped_pan_y,
+        max_pan_x,
+        max_pan_y,
+        image_rect: Rect {
+            x: dst_x,
+            y: dst_y,
+            w: copy_w,
+            h: copy_h,
+        },
+        minimap_rect,
+    })
+}
+
+fn fill_rect_raw(buf: &mut GrayBuffer, x: u32, y: u32, w: u32, h: u32, gray: u8) {
+    let x1 = (x + w).min(buf.width);
+    let y1 = (y + h).min(buf.height);
+    let stride = buf.width as usize;
+    for py in y..y1 {
+        let row = py as usize * stride;
+        for px in x..x1 {
+            buf.pixels[row + px as usize] = gray;
+        }
+    }
+}
+
+fn stroke_rect_raw(buf: &mut GrayBuffer, x: u32, y: u32, w: u32, h: u32, t: u32, gray: u8) {
+    if w == 0 || h == 0 || t == 0 {
+        return;
+    }
+    fill_rect_raw(buf, x, y, w, t.min(h), gray);
+    fill_rect_raw(buf, x, y + h.saturating_sub(t), w, t.min(h), gray);
+    fill_rect_raw(buf, x, y, t.min(w), h, gray);
+    fill_rect_raw(buf, x + w.saturating_sub(t), y, t.min(w), h, gray);
 }
 
 /// Perceptual Carta e-ink print tone LUT:

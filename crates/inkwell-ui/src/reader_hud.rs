@@ -1325,6 +1325,222 @@ pub fn colophon_hit_rect(width: u32, height: u32, x: u32, y: u32) -> Option<Rect
     colophon_hit_test_with_rect(width, height, x, y).and_then(|(_, r)| r)
 }
 
+/// Interactive controls for the full-screen image/map viewer (stock Kindle parity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageViewerAction {
+    Close,
+    ZoomOut,
+    ZoomReset,
+    ZoomIn,
+    Rotate,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ImageViewerHudLayout {
+    top_close: (i32, i32, i32, i32),
+    bar: (i32, i32, i32, i32),
+    zoom_out: (i32, i32, i32, i32),
+    zoom_reset: (i32, i32, i32, i32),
+    zoom_in: (i32, i32, i32, i32),
+    rotate: (i32, i32, i32, i32),
+    bottom_close: (i32, i32, i32, i32),
+}
+
+fn compute_image_viewer_hud_layout(width: u32, height: u32) -> ImageViewerHudLayout {
+    let w = width as i32;
+    let h = height as i32;
+
+    // Unmistakable top-right Close pill (always visible so exiting is always 1 tap away)
+    let close_w = 136;
+    let close_h = 56;
+    let top_close = (w - close_w - 24, 24, close_w, close_h);
+
+    // Centered bottom floating control bar: [ - | 2.0x | + | Rotate | Close ]
+    let bar_h = 64;
+    let btn_sm = 78;
+    let btn_zoom = 112;
+    let btn_rot = 126;
+    let btn_cls = 122;
+    let total_w = (btn_sm * 2 + btn_zoom + btn_rot + btn_cls).min(w - 40);
+    let bar_x = (w - total_w) / 2;
+    let bar_y = h - bar_h - 24;
+
+    let zoom_out = (bar_x, bar_y, btn_sm, bar_h);
+    let zoom_reset = (bar_x + btn_sm, bar_y, btn_zoom, bar_h);
+    let zoom_in = (bar_x + btn_sm + btn_zoom, bar_y, btn_sm, bar_h);
+    let rotate = (bar_x + btn_sm * 2 + btn_zoom, bar_y, btn_rot, bar_h);
+    let bottom_close = (
+        bar_x + btn_sm * 2 + btn_zoom + btn_rot,
+        bar_y,
+        total_w - (btn_sm * 2 + btn_zoom + btn_rot),
+        bar_h,
+    );
+
+    ImageViewerHudLayout {
+        top_close,
+        bar: (bar_x, bar_y, total_w, bar_h),
+        zoom_out,
+        zoom_reset,
+        zoom_in,
+        rotate,
+        bottom_close,
+    }
+}
+
+/// Render high-contrast E-Ink controls over the full-screen image/map viewer:
+/// - Always-visible top-right `X Close` pill (pure white fill, 2px black border)
+/// - Bottom floating toolbar (`-`, zoom readout / `Fit`, `+`, `Rotate`, `Close`)
+pub fn render_image_viewer_hud(
+    buf: &mut GrayBuffer,
+    zoom: f32,
+    rotated_90: bool,
+    show_controls: bool,
+    font: Option<&UiFont>,
+) {
+    let l = compute_image_viewer_hud_layout(buf.width, buf.height);
+
+    // Top-right Close pill with 2px white halo + 2px black border so it pops on dark art too
+    let (cx, cy, cw, ch) = l.top_close;
+    fill_rect(buf, cx - 2, cy - 2, cw + 4, ch + 4, 255);
+    fill_rect(buf, cx, cy, cw, ch, 255);
+    stroke_rect(buf, cx, cy, cw, ch, 2, 0);
+    draw_ui_text_centered_bold(buf, font, "× Close", cx + cw / 2, cy + 16, 22.0, 0, Some(cw - 16));
+
+    if !show_controls {
+        return;
+    }
+
+    // Bottom floating control bar
+    let (bx, by, bw, bh) = l.bar;
+    fill_rect(buf, bx - 2, by - 2, bw + 4, bh + 4, 255);
+    fill_rect(buf, bx, by, bw, bh, 255);
+    stroke_rect(buf, bx, by, bw, bh, 2, 0);
+
+    // `-` Zoom Out
+    let out_ink = if zoom <= 1.05 { 160 } else { 0 };
+    draw_ui_text_centered_bold(
+        buf,
+        font,
+        "−",
+        l.zoom_out.0 + l.zoom_out.2 / 2,
+        by + 16,
+        28.0,
+        out_ink,
+        Some(l.zoom_out.2 - 8),
+    );
+    draw_vline(buf, l.zoom_reset.0, by + 10, bh - 20, 1, 0);
+
+    // Zoom readout / Fit toggle
+    let zoom_label = if zoom <= 1.05 {
+        "Fit".to_string()
+    } else {
+        format!("{:.1}×", zoom)
+    };
+    draw_ui_text_centered_bold(
+        buf,
+        font,
+        &zoom_label,
+        l.zoom_reset.0 + l.zoom_reset.2 / 2,
+        by + 20,
+        21.0,
+        0,
+        Some(l.zoom_reset.2 - 8),
+    );
+    draw_vline(buf, l.zoom_in.0, by + 10, bh - 20, 1, 0);
+
+    // `+` Zoom In
+    let in_ink = if zoom >= 3.95 { 160 } else { 0 };
+    draw_ui_text_centered_bold(
+        buf,
+        font,
+        "+",
+        l.zoom_in.0 + l.zoom_in.2 / 2,
+        by + 16,
+        28.0,
+        in_ink,
+        Some(l.zoom_in.2 - 8),
+    );
+    draw_vline(buf, l.rotate.0, by + 10, bh - 20, 1, 0);
+
+    // Rotate 90° (inverted when active)
+    if rotated_90 {
+        fill_rect(buf, l.rotate.0 + 2, by + 2, l.rotate.2 - 4, bh - 4, 0);
+    }
+    draw_ui_text_centered_bold(
+        buf,
+        font,
+        if rotated_90 { "90°" } else { "Rotate" },
+        l.rotate.0 + l.rotate.2 / 2,
+        by + 20,
+        20.0,
+        if rotated_90 { 255 } else { 0 },
+        Some(l.rotate.2 - 8),
+    );
+    draw_vline(buf, l.bottom_close.0, by + 10, bh - 20, 1, 0);
+
+    // Bottom Close button (inverted solid black for unmistakable exit)
+    fill_rect(
+        buf,
+        l.bottom_close.0 + 2,
+        by + 2,
+        l.bottom_close.2 - 4,
+        bh - 4,
+        0,
+    );
+    draw_ui_text_centered_bold(
+        buf,
+        font,
+        "Close",
+        l.bottom_close.0 + l.bottom_close.2 / 2,
+        by + 20,
+        20.0,
+        255,
+        Some(l.bottom_close.2 - 8),
+    );
+}
+
+/// Hit-test taps against the image viewer HUD controls.
+pub fn image_viewer_hud_hit_test(
+    width: u32,
+    height: u32,
+    show_controls: bool,
+    x: u32,
+    y: u32,
+) -> Option<ImageViewerAction> {
+    let ix = x as i32;
+    let iy = y as i32;
+    let l = compute_image_viewer_hud_layout(width, height);
+    // Generous 12px outer padding around the top-right Close pill
+    let padded_close = (
+        l.top_close.0 - 12,
+        (l.top_close.1 - 12).max(0),
+        l.top_close.2 + 24,
+        l.top_close.3 + 24,
+    );
+    if in_rect(padded_close, ix, iy) {
+        return Some(ImageViewerAction::Close);
+    }
+    if !show_controls {
+        return None;
+    }
+    if in_rect(l.zoom_out, ix, iy) {
+        return Some(ImageViewerAction::ZoomOut);
+    }
+    if in_rect(l.zoom_reset, ix, iy) {
+        return Some(ImageViewerAction::ZoomReset);
+    }
+    if in_rect(l.zoom_in, ix, iy) {
+        return Some(ImageViewerAction::ZoomIn);
+    }
+    if in_rect(l.rotate, ix, iy) {
+        return Some(ImageViewerAction::Rotate);
+    }
+    if in_rect(l.bottom_close, ix, iy) {
+        return Some(ImageViewerAction::Close);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

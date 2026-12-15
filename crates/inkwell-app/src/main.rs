@@ -12,7 +12,7 @@ use inkwell_core::{
 };
 use inkwell_epub::EpubBook;
 use inkwell_hal::kindle::LibraryWatcher;
-use inkwell_hal::sleep_cover::{render_cover_fullscreen, render_image_zoomed};
+use inkwell_hal::sleep_cover::{render_cover_fullscreen, render_image_viewer, ImageViewport};
 use inkwell_hal::wifi::{connect_wifi_network, query_wifi_status, WifiStatus};
 use inkwell_hal::SimFrameState;
 use inkwell_typeset::{paginate_chapter, render_page, FontStore, RenderedPage};
@@ -28,8 +28,9 @@ use inkwell_ui::keyboard::{
 };
 use inkwell_ui::reader_hud::{
     colophon_hit_rect, colophon_hit_test, hit_rect as hud_hit_rect, hit_test as hud_hit_test,
-    render_book_colophon, render_editorial_sleep, render_landscape_sleep_spread, render_reader_hud,
-    ColophonAction, HudAction, ReaderHudState,
+    image_viewer_hud_hit_test, render_book_colophon, render_editorial_sleep,
+    render_image_viewer_hud, render_landscape_sleep_spread, render_reader_hud, ColophonAction,
+    HudAction, ImageViewerAction, ReaderHudState,
 };
 use inkwell_ui::settings_sheet::{
     hit_rect as settings_hit_rect, hit_test as settings_hit_test, render_settings_sheet_ex,
@@ -526,6 +527,35 @@ fn spawn_prerender_worker(
     }
 }
 
+struct ImageViewerState {
+    bytes: Vec<u8>,
+    zoom: f32,
+    pan_x: i32,
+    pan_y: i32,
+    rotated_90: bool,
+    show_controls: bool,
+    last_viewport: Option<ImageViewport>,
+}
+
+fn next_zoom_step(zoom: f32, zoom_in: bool) -> f32 {
+    const STEPS: [f32; 5] = [1.0, 1.5, 2.0, 3.0, 4.0];
+    if zoom_in {
+        for &s in &STEPS {
+            if s > zoom + 0.05 {
+                return s;
+            }
+        }
+        4.0
+    } else {
+        for &s in STEPS.iter().rev() {
+            if s < zoom - 0.05 {
+                return s;
+            }
+        }
+        1.0
+    }
+}
+
 struct AppState {
     width: u32,
     height: u32,
@@ -593,7 +623,7 @@ struct AppState {
     fictionary_db: Option<FictionaryDb>,
     active_fictionary: Option<FictionaryEntry>,
     active_footnote: Option<(String, String)>,
-    active_zoom_image: Option<(Vec<u8>, bool, i32, i32)>,
+    active_zoom_image: Option<ImageViewerState>,
     /// Speculative N±1 pre-rasterized reading pages keyed by `(chapter_index, page_index, dark_mode)`.
     page_cache: Arc<Mutex<HashMap<(usize, usize, bool), GrayBuffer>>>,
     /// Insertion/access order for bounded LRU eviction (max 5 pages).
@@ -2266,8 +2296,26 @@ impl AppState {
             return;
         }
 
-        if let Some((ref bytes, zoom_2x, pan_x, pan_y)) = self.active_zoom_image {
-            if render_image_zoomed(bytes, buf, zoom_2x, pan_x, pan_y).is_ok() {
+        if let Some(ref mut iv) = self.active_zoom_image {
+            if let Ok(vp) = render_image_viewer(
+                &iv.bytes,
+                buf,
+                iv.zoom,
+                iv.pan_x,
+                iv.pan_y,
+                iv.rotated_90,
+                true,
+            ) {
+                iv.pan_x = vp.clamped_pan_x;
+                iv.pan_y = vp.clamped_pan_y;
+                iv.last_viewport = Some(vp);
+                render_image_viewer_hud(
+                    buf,
+                    iv.zoom,
+                    iv.rotated_90,
+                    iv.show_controls,
+                    self.ui_font.as_ref(),
+                );
                 return;
             }
         }
@@ -2785,8 +2833,12 @@ impl AppState {
                         dirty = true;
                     }
                     InputEvent::NextPage | InputEvent::SwipeLeft => {
-                        if self.active_zoom_image.is_some() {
-                            self.active_zoom_image = None;
+                        if let Some(ref mut iv) = self.active_zoom_image {
+                            if iv.zoom > 1.05 {
+                                iv.pan_x += (self.width as i32) / 2;
+                            } else {
+                                self.active_zoom_image = None;
+                            }
                             dirty = true;
                             base_dirty = true;
                         } else if self.filter_picker.is_some() {
@@ -2834,8 +2886,12 @@ impl AppState {
                         }
                     }
                     InputEvent::PrevPage | InputEvent::SwipeRight => {
-                        if self.active_zoom_image.is_some() {
-                            self.active_zoom_image = None;
+                        if let Some(ref mut iv) = self.active_zoom_image {
+                            if iv.zoom > 1.05 {
+                                iv.pan_x -= (self.width as i32) / 2;
+                            } else {
+                                self.active_zoom_image = None;
+                            }
                             dirty = true;
                             base_dirty = true;
                         } else if self.filter_picker.is_some() {
@@ -3061,32 +3117,104 @@ impl AppState {
     }
 
     fn handle_tap(&mut self, x: u32, y: u32, hw: &mut dyn HardwareBackend) -> TapOutcome {
-        // 0. Full-screen zoomed map / illustration viewer takes top priority
-        if let Some((_, ref mut zoom_2x, ref mut pan_x, ref mut pan_y)) = self.active_zoom_image {
-            if x >= self.width.saturating_sub(120) && y <= 120 {
-                self.active_zoom_image = None;
-            } else if *zoom_2x {
-                let left_edge = self.width / 4;
-                let right_edge = (self.width * 3) / 4;
-                let top_edge = self.height / 4;
-                let bottom_edge = (self.height * 3) / 4;
+        // 0. Full-screen zoomed map / illustration viewer takes top priority (stock Kindle parity)
+        if let Some(ref mut iv) = self.active_zoom_image {
+            // 0a. HUD control pills (top-right Close, bottom - / Fit / + / Rotate / Close)
+            if let Some(act) =
+                image_viewer_hud_hit_test(self.width, self.height, iv.show_controls, x, y)
+            {
+                match act {
+                    ImageViewerAction::Close => {
+                        self.active_zoom_image = None;
+                    }
+                    ImageViewerAction::ZoomIn => {
+                        iv.zoom = next_zoom_step(iv.zoom, true);
+                    }
+                    ImageViewerAction::ZoomOut => {
+                        iv.zoom = next_zoom_step(iv.zoom, false);
+                        if iv.zoom <= 1.05 {
+                            iv.pan_x = 0;
+                            iv.pan_y = 0;
+                        }
+                    }
+                    ImageViewerAction::ZoomReset => {
+                        if iv.zoom > 1.05 {
+                            iv.zoom = 1.0;
+                        } else {
+                            iv.zoom = 2.0;
+                        }
+                        iv.pan_x = 0;
+                        iv.pan_y = 0;
+                    }
+                    ImageViewerAction::Rotate => {
+                        iv.rotated_90 = !iv.rotated_90;
+                        iv.pan_x = 0;
+                        iv.pan_y = 0;
+                    }
+                }
+                return TapOutcome {
+                    dirty: true,
+                    base_dirty: true,
+                    feedback_rect: None,
+                };
+            }
+
+            // 0b. Tap inside Picture-in-Picture Minimap -> jump directly to that region!
+            if let Some(vp) = iv.last_viewport {
+                if let Some(mm) = vp.minimap_rect {
+                    if x >= mm.x && x < mm.x + mm.w && y >= mm.y && y < mm.y + mm.h {
+                        let fx = ((x - mm.x) as f32 / mm.w.max(1) as f32).clamp(0.0, 1.0);
+                        let fy = ((y - mm.y) as f32 / mm.h.max(1) as f32).clamp(0.0, 1.0);
+                        iv.pan_x = ((fx - 0.5) * 2.0 * vp.max_pan_x as f32).round() as i32;
+                        iv.pan_y = ((fy - 0.5) * 2.0 * vp.max_pan_y as f32).round() as i32;
+                        return TapOutcome {
+                            dirty: true,
+                            base_dirty: true,
+                            feedback_rect: None,
+                        };
+                    }
+                }
+
+                // 0c. At 1× fit, tapping outside the image matte exits cleanly.
+                if iv.zoom <= 1.05 {
+                    let r = vp.image_rect;
+                    let inside = x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+                    if !inside {
+                        self.active_zoom_image = None;
+                        return TapOutcome {
+                            dirty: true,
+                            base_dirty: true,
+                            feedback_rect: None,
+                        };
+                    }
+                }
+            }
+
+            if iv.zoom > 1.05 {
+                let left_edge = (self.width * 26) / 100;
+                let right_edge = (self.width * 74) / 100;
+                let top_edge = (self.height * 24) / 100;
+                let bottom_edge = (self.height * 76) / 100;
+                let step_x = (self.width as i32) / 3;
+                let step_y = (self.height as i32) / 3;
                 if x < left_edge {
-                    *pan_x -= 220;
+                    iv.pan_x -= step_x;
                 } else if x > right_edge {
-                    *pan_x += 220;
+                    iv.pan_x += step_x;
                 } else if y < top_edge {
-                    *pan_y -= 220;
+                    iv.pan_y -= step_y;
                 } else if y > bottom_edge {
-                    *pan_y += 220;
+                    iv.pan_y += step_y;
                 } else {
-                    *zoom_2x = false;
-                    *pan_x = 0;
-                    *pan_y = 0;
+                    iv.show_controls = !iv.show_controls;
                 }
             } else {
-                *zoom_2x = true;
-                *pan_x = 0;
-                *pan_y = 0;
+                // Tap inside 1× image -> zoom to 2.0× focused near the tapped point
+                let fx = (x as f32 / self.width.max(1) as f32) - 0.5;
+                let fy = (y as f32 / self.height.max(1) as f32) - 0.5;
+                iv.zoom = 2.0;
+                iv.pan_x = (fx * self.width as f32).round() as i32;
+                iv.pan_y = (fy * self.height as f32).round() as i32;
             }
             return TapOutcome {
                 dirty: true,
@@ -4000,7 +4128,15 @@ impl AppState {
                                 && iy >= img.y
                                 && iy < img.y + img.height as i32
                             {
-                                self.active_zoom_image = Some((img.bytes.clone(), false, 0, 0));
+                                self.active_zoom_image = Some(ImageViewerState {
+                                    bytes: img.bytes.clone(),
+                                    zoom: 1.0,
+                                    pan_x: 0,
+                                    pan_y: 0,
+                                    rotated_90: false,
+                                    show_controls: true,
+                                    last_viewport: None,
+                                });
                                 return TapOutcome {
                                     dirty: true,
                                     base_dirty: true,

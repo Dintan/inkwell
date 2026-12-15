@@ -1481,6 +1481,33 @@ fn right_protrusion_em(ch: char) -> f32 {
     }
 }
 
+/// Split a non-whitespace token immediately after internal em-dashes (`—`) and en-dashes (`–`)
+/// so Knuth-Plass can place a clean discretionary line break after a dash instead of stretching
+/// the whole line into rivers (TeX / Amazon KFX Enhanced Typesetting behavior).
+fn split_after_dashes(token: &str) -> Vec<&str> {
+    if !token.contains('\u{2014}') && !token.contains('\u{2013}') {
+        return vec![token];
+    }
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    for (idx, ch) in token.char_indices() {
+        if matches!(ch, '\u{2014}' | '\u{2013}') {
+            let after = idx + ch.len_utf8();
+            if after < token.len() && idx > start {
+                out.push(&token[start..after]);
+                start = after;
+            }
+        }
+    }
+    if start < token.len() {
+        out.push(&token[start..]);
+    }
+    if out.is_empty() {
+        out.push(token);
+    }
+    out
+}
+
 /// Build Knuth-Plass items for a text block, break into optimal lines, apply Hermann Zapf `hz`
 /// micro-scaling and optical margin alignment, and position glyph runs.
 /// Standard Ebooks Manual of Style (`se typogrify`) micro-typography pass:
@@ -1780,90 +1807,49 @@ fn layout_text_block<'a>(
                         chars_iter.next();
                     }
                     let raw_word = &sub[start..end];
-                    let word_text = if span.uppercase || style.uppercase {
-                        raw_word.to_uppercase()
-                    } else {
-                        raw_word.to_string()
-                    };
-
-                    // Small caps: use native OpenType `smcp` if supported, else synthetic 0.82x uppercase
-                    let (effective_word, effective_px, use_ot_smcp) =
-                        if span.small_caps && !span.uppercase {
-                            if native_smcp {
-                                (word_text, span_font_px, true)
-                            } else {
-                                (word_text.to_uppercase(), span_font_px * 0.82, false)
-                            }
+                    // Amazon KFX / TeX rule: allow clean discretionary line breaks right after
+                    // em-dashes (`—`) and en-dashes (`–`) inside closed compound tokens
+                    // (e.g. `something—perhaps`) so justified prose avoids whitespace rivers.
+                    for (seg_idx, seg_raw) in split_after_dashes(raw_word).into_iter().enumerate() {
+                        if seg_idx > 0 {
+                            items.push(KpItem::Penalty {
+                                width: 0.0,
+                                penalty: 28.0,
+                                flagged: false,
+                                hyphen_fragment_idx: None,
+                            });
+                        }
+                        let word_text = if span.uppercase || style.uppercase {
+                            seg_raw.to_uppercase()
                         } else {
-                            (word_text, span_font_px, false)
+                            seg_raw.to_string()
                         };
 
-                    // Hyphenate word if enabled (never hyphenate superscript/subscript)
-                    let breaks = if span.superscript || span.subscript {
-                        Vec::new()
-                    } else {
-                        active_hyphenator
-                            .map(|h| h.break_indices(&effective_word))
-                            .unwrap_or_default()
-                    };
+                        // Small caps: use native OpenType `smcp` if supported, else synthetic 0.82x uppercase
+                        let (effective_word, effective_px, use_ot_smcp) =
+                            if span.small_caps && !span.uppercase {
+                                if native_smcp {
+                                    (word_text, span_font_px, true)
+                                } else {
+                                    (word_text.to_uppercase(), span_font_px * 0.82, false)
+                                }
+                            } else {
+                                (word_text, span_font_px, false)
+                            };
 
-                    if breaks.is_empty() {
-                        let shaped = shape_session.shape_text_with_features(
-                            font_bytes,
-                            &effective_word,
-                            effective_px,
-                            letter_spacing_px,
-                            use_ot_smcp,
-                        );
-                        let frag_idx = fragments.len();
-                        fragments.push(ShapedBoxFragment {
-                            font_family: span_family.map(|s| s.to_string()),
-                            bold: span.bold,
-                            italic: span.italic,
-                            underline: span.underline,
-                            strikethrough: span.strikethrough,
-                            font_size_px: effective_px,
-                            y_offset,
-                            glyphs: shaped.glyphs,
-                            width: shaped.width,
-                            first_char: effective_word.chars().next(),
-                            last_char: effective_word.chars().last(),
-                            footnote_id: span.footnote_id.clone(),
-                        });
-                        items.push(KpItem::Box {
-                            width: shaped.width,
-                            fragment_idx: frag_idx,
-                        });
-                    } else {
-                        let hyphen_shaped = shape_session.shape_text_with_features(
-                            font_bytes,
-                            "-",
-                            effective_px,
-                            0.0,
-                            false,
-                        );
-                        let hyp_frag_idx = fragments.len();
-                        fragments.push(ShapedBoxFragment {
-                            font_family: span_family.map(|s| s.to_string()),
-                            bold: span.bold,
-                            italic: span.italic,
-                            underline: span.underline,
-                            strikethrough: span.strikethrough,
-                            font_size_px: effective_px,
-                            y_offset,
-                            glyphs: hyphen_shaped.glyphs,
-                            width: hyphen_shaped.width,
-                            first_char: Some('-'),
-                            last_char: Some('-'),
-                            footnote_id: None,
-                        });
+                        // Hyphenate word if enabled (never hyphenate superscript/subscript)
+                        let breaks = if span.superscript || span.subscript {
+                            Vec::new()
+                        } else {
+                            active_hyphenator
+                                .map(|h| h.break_indices(&effective_word))
+                                .unwrap_or_default()
+                        };
 
-                        let mut prev_b = 0;
-                        for &b in &breaks {
-                            let syllable = &effective_word[prev_b..b];
+                        if breaks.is_empty() {
                             let shaped = shape_session.shape_text_with_features(
                                 font_bytes,
-                                syllable,
+                                &effective_word,
                                 effective_px,
                                 letter_spacing_px,
                                 use_ot_smcp,
@@ -1879,49 +1865,103 @@ fn layout_text_block<'a>(
                                 y_offset,
                                 glyphs: shaped.glyphs,
                                 width: shaped.width,
-                                first_char: syllable.chars().next(),
-                                last_char: syllable.chars().last(),
+                                first_char: effective_word.chars().next(),
+                                last_char: effective_word.chars().last(),
                                 footnote_id: span.footnote_id.clone(),
                             });
                             items.push(KpItem::Box {
                                 width: shaped.width,
                                 fragment_idx: frag_idx,
                             });
-                            items.push(KpItem::Penalty {
+                        } else {
+                            let hyphen_shaped = shape_session.shape_text_with_features(
+                                font_bytes,
+                                "-",
+                                effective_px,
+                                0.0,
+                                false,
+                            );
+                            let hyp_frag_idx = fragments.len();
+                            fragments.push(ShapedBoxFragment {
+                                font_family: span_family.map(|s| s.to_string()),
+                                bold: span.bold,
+                                italic: span.italic,
+                                underline: span.underline,
+                                strikethrough: span.strikethrough,
+                                font_size_px: effective_px,
+                                y_offset,
+                                glyphs: hyphen_shaped.glyphs,
                                 width: hyphen_shaped.width,
-                                penalty: HYPHEN_PENALTY,
-                                flagged: true,
-                                hyphen_fragment_idx: Some(hyp_frag_idx),
+                                first_char: Some('-'),
+                                last_char: Some('-'),
+                                footnote_id: None,
                             });
-                            prev_b = b;
+
+                            let mut prev_b = 0;
+                            for &b in &breaks {
+                                let syllable = &effective_word[prev_b..b];
+                                let shaped = shape_session.shape_text_with_features(
+                                    font_bytes,
+                                    syllable,
+                                    effective_px,
+                                    letter_spacing_px,
+                                    use_ot_smcp,
+                                );
+                                let frag_idx = fragments.len();
+                                fragments.push(ShapedBoxFragment {
+                                    font_family: span_family.map(|s| s.to_string()),
+                                    bold: span.bold,
+                                    italic: span.italic,
+                                    underline: span.underline,
+                                    strikethrough: span.strikethrough,
+                                    font_size_px: effective_px,
+                                    y_offset,
+                                    glyphs: shaped.glyphs,
+                                    width: shaped.width,
+                                    first_char: syllable.chars().next(),
+                                    last_char: syllable.chars().last(),
+                                    footnote_id: span.footnote_id.clone(),
+                                });
+                                items.push(KpItem::Box {
+                                    width: shaped.width,
+                                    fragment_idx: frag_idx,
+                                });
+                                items.push(KpItem::Penalty {
+                                    width: hyphen_shaped.width,
+                                    penalty: HYPHEN_PENALTY,
+                                    flagged: true,
+                                    hyphen_fragment_idx: Some(hyp_frag_idx),
+                                });
+                                prev_b = b;
+                            }
+                            let tail = &effective_word[prev_b..];
+                            let shaped = shape_session.shape_text_with_features(
+                                font_bytes,
+                                tail,
+                                effective_px,
+                                letter_spacing_px,
+                                use_ot_smcp,
+                            );
+                            let frag_idx = fragments.len();
+                            fragments.push(ShapedBoxFragment {
+                                font_family: span_family.map(|s| s.to_string()),
+                                bold: span.bold,
+                                italic: span.italic,
+                                underline: span.underline,
+                                strikethrough: span.strikethrough,
+                                font_size_px: effective_px,
+                                y_offset,
+                                glyphs: shaped.glyphs,
+                                width: shaped.width,
+                                first_char: tail.chars().next(),
+                                last_char: tail.chars().last(),
+                                footnote_id: span.footnote_id.clone(),
+                            });
+                            items.push(KpItem::Box {
+                                width: shaped.width,
+                                fragment_idx: frag_idx,
+                            });
                         }
-                        let tail = &effective_word[prev_b..];
-                        let shaped = shape_session.shape_text_with_features(
-                            font_bytes,
-                            tail,
-                            effective_px,
-                            letter_spacing_px,
-                            use_ot_smcp,
-                        );
-                        let frag_idx = fragments.len();
-                        fragments.push(ShapedBoxFragment {
-                            font_family: span_family.map(|s| s.to_string()),
-                            bold: span.bold,
-                            italic: span.italic,
-                            underline: span.underline,
-                            strikethrough: span.strikethrough,
-                            font_size_px: effective_px,
-                            y_offset,
-                            glyphs: shaped.glyphs,
-                            width: shaped.width,
-                            first_char: tail.chars().next(),
-                            last_char: tail.chars().last(),
-                            footnote_id: span.footnote_id.clone(),
-                        });
-                        items.push(KpItem::Box {
-                            width: shaped.width,
-                            fragment_idx: frag_idx,
-                        });
                     }
                 }
             }
