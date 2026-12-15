@@ -518,13 +518,17 @@ pub fn paginate_chapter(
                     && matches!(style.align, TextAlign::Justify | TextAlign::Left);
 
                 // Allow embedded display fonts on centered, uppercase, enlarged, tracked, or
-                // unindented small-display lead-in paragraphs (e.g. Demon in White's `SILENCE.`),
-                // while letting the user's chosen reading font control normal body prose.
+                // unindented small/display-spaced title/lead-in paragraphs (e.g. Demon in White's
+                // `SILENCE.` and Shogun's `THE` / `CHRONOLOGY`), while letting the user's chosen
+                // reading font control normal body prose.
                 let allow_embedded_font = style.align == TextAlign::Center
                     || style.uppercase
                     || style.font_size_em >= 1.08
                     || style.letter_spacing_em >= 0.04
-                    || (style.text_indent_em == 0.0 && style.font_size_em <= 0.85);
+                    || (style.font_family.is_some()
+                        && (style.margin_top_em >= 1.5
+                            || (style.font_size_em <= 0.90 && style.align != TextAlign::Justify)
+                            || (style.text_indent_em == 0.0 && style.font_size_em <= 0.85)));
                 let active_hyphenator = if allow_hyphenate {
                     hyphenator.as_ref()
                 } else {

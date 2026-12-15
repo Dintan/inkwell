@@ -72,12 +72,20 @@ pub fn parse_xhtml_chapter(
         let body_inline = get_attr(&attrs_ref, "style");
         let body_decl = local_css.resolve("body", &body_classes, body_inline.as_deref());
         // Inherit body-level alignment & indentation (e.g. `<body class="class-0">` -> `text-indent: 1.5em`).
-        // Deliberately do NOT lock `font_family` from `<body>` so the user's Font picker always works!
+        // Deliberately do NOT lock `font_family` from prose `<body>` tags so the user's Font picker
+        // always works, EXCEPT when `<body>` is explicitly a centered+uppercase part-title page
+        // (e.g. `<body class="class-1">` in Gai-Jin with `Majesty` + `text-align: center; text-transform: uppercase`).
         if let Some(a) = body_decl.align {
             default_block_style.align = a;
         }
         if let Some(v) = body_decl.text_indent_em {
             default_block_style.text_indent_em = v;
+        }
+        if body_decl.align == Some(TextAlign::Center) && body_decl.uppercase == Some(true) {
+            default_block_style.uppercase = true;
+            if let Some(ref fam) = body_decl.font_family {
+                default_block_style.font_family = Some(fam.clone());
+            }
         }
         for c in body_classes {
             ancestor_classes.push(c.to_ascii_lowercase());
