@@ -104,6 +104,7 @@ pub enum ShelfFilter {
     #[default]
     All,
     Reading,
+    Finished,
     Author(String),
     Series(String),
 }
@@ -175,6 +176,7 @@ pub enum ShelfAction {
     ClearFilter,
     OpenStats,
     ToggleReadingFilter,
+    ToggleFinishedFilter,
     OpenAuthorFilter,
     OpenSeriesFilter,
     CycleSort,
@@ -206,6 +208,7 @@ struct ShelfLayout {
     search_btn: (i32, i32, i32, i32),
     search_clear_btn: (i32, i32, i32, i32),
     reading_btn: (i32, i32, i32, i32),
+    finished_btn: (i32, i32, i32, i32),
     author_btn: (i32, i32, i32, i32),
     series_btn: (i32, i32, i32, i32),
     sort_btn: (i32, i32, i32, i32),
@@ -295,19 +298,21 @@ fn compute_layout_with_hero(
     let refresh_btn = (settings_btn.0 - 16 - icon_sz, icon_y, icon_sz, icon_sz);
     let stats_btn = (refresh_btn.0 - 16 - icon_sz, icon_y, icon_sz, icon_sz);
 
-    // Floating Search & Filter Pill Row (Search + Reading + Authors + Series + Sort)
+    // Floating Search & Filter Pill Row (Search + Reading + Read + Authors + Series + Sort)
     let pill_h = 56;
     let pill_y = HEADER_H + (FILTER_BAR_H - pill_h) / 2 - 4;
-    let gap = 10;
-    let sort_w = 184;
-    let series_w = 140;
-    let author_w = 144;
-    let reading_w = 132;
+    let gap = 8;
+    let sort_w = 172;
+    let series_w = 112;
+    let author_w = 122;
+    let finished_w = 92;
+    let reading_w = 120;
     let sort_btn = (w - MARGIN_X - sort_w, pill_y, sort_w, pill_h);
     let series_btn = (sort_btn.0 - gap - series_w, pill_y, series_w, pill_h);
     let author_btn = (series_btn.0 - gap - author_w, pill_y, author_w, pill_h);
-    let reading_btn = (author_btn.0 - gap - reading_w, pill_y, reading_w, pill_h);
-    let search_w = (reading_btn.0 - gap - MARGIN_X).max(160);
+    let finished_btn = (author_btn.0 - gap - finished_w, pill_y, finished_w, pill_h);
+    let reading_btn = (finished_btn.0 - gap - reading_w, pill_y, reading_w, pill_h);
+    let search_w = (reading_btn.0 - gap - MARGIN_X).max(150);
     let search_btn = (MARGIN_X, pill_y, search_w, pill_h);
     let clear_w = 52;
     let search_clear_btn = (search_btn.0 + search_w - clear_w, pill_y, clear_w, pill_h);
@@ -348,6 +353,7 @@ fn compute_layout_with_hero(
         search_btn,
         search_clear_btn,
         reading_btn,
+        finished_btn,
         author_btn,
         series_btn,
         sort_btn,
@@ -454,7 +460,7 @@ pub fn render_shelf(
     } else {
         format!("{} books", books.len())
     };
-    let context_meta = if finished_count > 0 && !matches!(state.filter, ShelfFilter::All | ShelfFilter::Reading) {
+    let context_meta = if finished_count > 0 && !matches!(state.filter, ShelfFilter::All | ShelfFilter::Reading | ShelfFilter::Finished) {
         format!("{count_str} · {finished_count} read")
     } else {
         count_str.clone()
@@ -523,6 +529,7 @@ pub fn render_shelf(
             ShelfFilter::Series(s) => s.as_str(),
             ShelfFilter::Author(a) => a.as_str(),
             ShelfFilter::Reading => "Currently Reading",
+            ShelfFilter::Finished => "Read / Finished",
             ShelfFilter::All => "Library",
         };
         let row2_y = layout.sort_btn.1;
@@ -597,9 +604,11 @@ pub fn render_shelf(
             draw_ui_text_centered_bold(buf, font, "×", cx + cw / 2, cy + (ch - 26) / 2, 26.0, crate::theme::BG, None);
         }
 
-        // Editorial underlined tab filters (Reading, Authors, Series)
+        // Editorial underlined tab filters (Reading, Read, Authors, Series)
         let reading_active = matches!(state.filter, ShelfFilter::Reading);
+        let finished_active = matches!(state.filter, ShelfFilter::Finished);
         draw_filter_tab(buf, layout.reading_btn, "Reading", reading_active, font);
+        draw_filter_tab(buf, layout.finished_btn, "Read", finished_active, font);
         draw_filter_tab(buf, layout.author_btn, "Authors", false, font);
         draw_filter_tab(buf, layout.series_btn, "Series", false, font);
 
@@ -1388,6 +1397,12 @@ fn hit_test_with_rect(
             return Some((
                 ShelfAction::ToggleReadingFilter,
                 clamp_rect(layout.reading_btn, width, height),
+            ));
+        }
+        if in_rect(layout.finished_btn, ix, iy) {
+            return Some((
+                ShelfAction::ToggleFinishedFilter,
+                clamp_rect(layout.finished_btn, width, height),
             ));
         }
         if in_rect(layout.author_btn, ix, iy) {

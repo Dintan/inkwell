@@ -1153,7 +1153,11 @@ impl AppState {
             .filter(|b| {
                 let matches_filter = match &self.shelf_state.filter {
                     ShelfFilter::All => true,
-                    ShelfFilter::Reading => b.last_chapter > 0 || b.last_page > 0,
+                    ShelfFilter::Reading => {
+                        (b.last_chapter > 0 || b.last_page > 0 || b.progress_percent > 0)
+                            && !b.finished
+                    }
+                    ShelfFilter::Finished => b.finished,
                     ShelfFilter::Author(target) => {
                         normalize_author(&b.author).eq_ignore_ascii_case(target)
                     }
@@ -4816,6 +4820,20 @@ impl AppState {
                                     self.pre_filter_page = self.shelf_state.page;
                                 }
                                 self.shelf_state.filter = ShelfFilter::Reading;
+                                self.shelf_state.page = 0;
+                            }
+                            self.rebuild_visible_books();
+                            base_dirty = true;
+                        }
+                        ShelfAction::ToggleFinishedFilter => {
+                            if self.shelf_state.filter == ShelfFilter::Finished {
+                                self.shelf_state.filter = ShelfFilter::All;
+                                self.shelf_state.page = self.pre_filter_page;
+                            } else {
+                                if matches!(self.shelf_state.filter, ShelfFilter::All) {
+                                    self.pre_filter_page = self.shelf_state.page;
+                                }
+                                self.shelf_state.filter = ShelfFilter::Finished;
                                 self.shelf_state.page = 0;
                             }
                             self.rebuild_visible_books();
