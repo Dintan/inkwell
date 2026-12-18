@@ -621,10 +621,15 @@ pub fn render_shelf(
     // Crisp 2px solid black rule below top chrome
     draw_hline(buf, MARGIN_X, TOP_CHROME_H - 2, w - 2 * MARGIN_X, 2, crate::theme::BORDER);
 
-    // Optional "Currently Reading" hero card below top chrome
+    // Optional "Currently Reading" hero card below top chrome.
+    // Prefer `last_read` directly (the exact book `ResumeLastBook` opens) so it never
+    // displays a stale Series Stack cover/title when the active book is collapsed into a stack.
     if show_hero {
-        if let (Some(hr), Some(hero_idx)) = (layout.hero_rect, state.hero_book_index) {
-            if let Some(hero_book) = books.get(hero_idx) {
+        if let Some(hr) = layout.hero_rect {
+            let hero_book = last_read
+                .filter(|b| !b.finished)
+                .or_else(|| state.hero_book_index.and_then(|i| books.get(i)));
+            if let Some(hero_book) = hero_book {
                 render_hero_card(buf, hr, hero_book, state, font);
             }
         }

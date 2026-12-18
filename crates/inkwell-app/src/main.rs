@@ -1420,7 +1420,15 @@ impl AppState {
                     })
                     .max_by_key(|(_, b)| (b.last_opened_unix, b.progress_percent))
             });
-        if let Some((idx, b)) = best {
+        if let Some(last) = self.last_read_entry().filter(|b| !b.finished) {
+            if let Some((idx, _)) = best {
+                self.shelf_state.hero_book_index = Some(idx);
+            } else {
+                self.shelf_state.hero_book_index = (!self.visible_books.is_empty()).then_some(0);
+            }
+            self.shelf_state.hero_chapter_label = Some(format!("Ch. {}", last.last_chapter + 1));
+            self.shelf_state.hero_est_minutes = None;
+        } else if let Some((idx, b)) = best {
             self.shelf_state.hero_book_index = Some(idx);
             self.shelf_state.hero_chapter_label = Some(format!("Ch. {}", b.last_chapter + 1));
             self.shelf_state.hero_est_minutes = None;
