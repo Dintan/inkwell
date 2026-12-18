@@ -35,6 +35,13 @@ pub struct FootnoteAnchor {
     pub text: String,
 }
 
+/// Interactive tappable internal hyperlink anchor recorded on a paginated page.
+#[derive(Debug, Clone)]
+pub struct LinkAnchor {
+    pub rect: inkwell_core::Rect,
+    pub href: String,
+}
+
 /// A single paginated page ready for fast 8-bit grayscale rendering.
 #[derive(Debug, Clone)]
 pub struct RenderedPage {
@@ -46,6 +53,7 @@ pub struct RenderedPage {
     pub vertical_rules: Vec<PositionedRule>,
     pub ornaments: Vec<PositionedOrnament>,
     pub footnotes: Vec<FootnoteAnchor>,
+    pub link_anchors: Vec<LinkAnchor>,
 }
 
 /// A single baseline of positioned glyph runs on a page.
@@ -117,6 +125,7 @@ struct ShapedBoxFragment {
     first_char: Option<char>,
     last_char: Option<char>,
     footnote_id: Option<String>,
+    link_href: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +135,15 @@ struct LineFootnoteSpan {
     width: f32,
     y_offset: f32,
     font_size_px: f32,
+}
+
+#[derive(Debug, Clone)]
+struct LineLinkSpan {
+    x: f32,
+    width: f32,
+    y_offset: f32,
+    font_px: f32,
+    href: String,
 }
 
 struct DropCapRun {
@@ -147,6 +165,7 @@ struct UnpositionedLine {
     runs: Vec<PositionedGlyphRun>,
     footnote_ids: Vec<String>,
     footnote_spans: Vec<LineFootnoteSpan>,
+    link_spans: Vec<LineLinkSpan>,
 }
 
 #[derive(Default)]
@@ -218,10 +237,42 @@ pub fn paginate_chapter(
         vertical_rules: Vec::new(),
         ornaments: Vec::new(),
         footnotes: Vec::new(),
+        link_anchors: Vec::new(),
     };
     let mut cur_col: usize = 0;
     let mut cursor_y = content_top;
     let mut page_fn = PageFootnotes::default();
+
+    let record_link_anchors = |cur: &mut RenderedPage,
+                               link_spans: &[LineLinkSpan],
+                               col_dx: f32,
+                               baseline_y: f32| {
+        for lspan in link_spans {
+            let run_x = lspan.x + col_dx;
+            let run_baseline = baseline_y + lspan.y_offset;
+            let top_y = run_baseline - lspan.font_px * 0.85;
+            let bot_y = run_baseline + lspan.font_px * 0.25;
+            let rx0 = (run_x - 8.0).floor().max(0.0) as u32;
+            let ry0 = (top_y - 4.0).floor().max(0.0) as u32;
+            let rx1 = (run_x + lspan.width + 8.0)
+                .ceil()
+                .min(width as f32)
+                .max(rx0 as f32) as u32;
+            let ry1 = (bot_y + 4.0)
+                .ceil()
+                .min(height as f32)
+                .max(ry0 as f32) as u32;
+            cur.link_anchors.push(LinkAnchor {
+                rect: inkwell_core::Rect {
+                    x: rx0,
+                    y: ry0,
+                    w: rx1.saturating_sub(rx0),
+                    h: ry1.saturating_sub(ry0),
+                },
+                href: lspan.href.clone(),
+            });
+        }
+    };
 
     let commit_footnotes =
         |cur: &mut RenderedPage, col: usize, cursor_y_val: f32, pfn: &mut PageFootnotes| {
@@ -247,9 +298,11 @@ pub fn paginate_chapter(
                         r.x += col_dx;
                     }
                 }
+                let baseline_y = fn_y + fn_ascent;
+                record_link_anchors(cur, &line.link_spans, col_dx, baseline_y);
                 cur.lines.push(PositionedLine {
                     x: line.x,
-                    baseline_y: fn_y + fn_ascent,
+                    baseline_y,
                     runs: line.runs,
                 });
                 fn_y += fn_line_h;
@@ -286,6 +339,7 @@ pub fn paginate_chapter(
                     vertical_rules: Vec::new(),
                     ornaments: Vec::new(),
                     footnotes: Vec::new(),
+                    link_anchors: Vec::new(),
                 },
             );
             pages.push(finished);
@@ -437,6 +491,7 @@ pub fn paginate_chapter(
                     }
                     let baseline_y = cursor_y + ascent;
                     record_footnote_anchors(&mut cur_page, &line.footnote_spans, col_dx, baseline_y);
+                    record_link_anchors(&mut cur_page, &line.link_spans, col_dx, baseline_y);
                     cur_page.lines.push(PositionedLine {
                         x: line.x,
                         baseline_y,
@@ -763,6 +818,7 @@ pub fn paginate_chapter(
 
                     let baseline_y = cursor_y + ascent;
                     record_footnote_anchors(&mut cur_page, &line.footnote_spans, col_dx, baseline_y);
+                    record_link_anchors(&mut cur_page, &line.link_spans, col_dx, baseline_y);
 
                     // Place the sunk 2-line drop cap onto line 1 (baseline sits on line 2's baseline)
                     if line_idx == 1 {
@@ -911,9 +967,11 @@ pub fn paginate_chapter(
                             r.x += col_dx;
                         }
                     }
+                    let baseline_y = cursor_y + ascent;
+                    record_link_anchors(&mut cur_page, &line.link_spans, col_dx, baseline_y);
                     cur_page.lines.push(PositionedLine {
                         x: line.x,
-                        baseline_y: cursor_y + ascent,
+                        baseline_y,
                         runs: line.runs,
                     });
                     cursor_y += base_line_h;
@@ -1878,6 +1936,7 @@ fn layout_text_block<'a>(
                                 first_char: effective_word.chars().next(),
                                 last_char: effective_word.chars().last(),
                                 footnote_id: span.footnote_id.clone(),
+                                link_href: span.link_href.clone(),
                             });
                             items.push(KpItem::Box {
                                 width: shaped.width,
@@ -1905,6 +1964,7 @@ fn layout_text_block<'a>(
                                 first_char: Some('-'),
                                 last_char: Some('-'),
                                 footnote_id: None,
+                                link_href: None,
                             });
 
                             let mut prev_b = 0;
@@ -1931,6 +1991,7 @@ fn layout_text_block<'a>(
                                     first_char: syllable.chars().next(),
                                     last_char: syllable.chars().last(),
                                     footnote_id: span.footnote_id.clone(),
+                                    link_href: span.link_href.clone(),
                                 });
                                 items.push(KpItem::Box {
                                     width: shaped.width,
@@ -1966,6 +2027,7 @@ fn layout_text_block<'a>(
                                 first_char: tail.chars().next(),
                                 last_char: tail.chars().last(),
                                 footnote_id: span.footnote_id.clone(),
+                                link_href: span.link_href.clone(),
                             });
                             items.push(KpItem::Box {
                                 width: shaped.width,
@@ -2158,6 +2220,7 @@ fn layout_text_block<'a>(
         let mut runs: Vec<PositionedGlyphRun> = Vec::new();
         let mut line_fn_ids: Vec<String> = Vec::new();
         let mut line_fn_spans: Vec<LineFootnoteSpan> = Vec::new();
+        let mut line_link_spans: Vec<LineLinkSpan> = Vec::new();
         let mut pen_x = start_x;
 
         for item in &items[lb.start_item..=vis_end] {
@@ -2179,6 +2242,21 @@ fn layout_text_block<'a>(
                                 width: scaled_w,
                                 y_offset: frag.y_offset,
                                 font_size_px: frag.font_size_px,
+                            });
+                        }
+                    }
+                    if let Some(ref href) = frag.link_href {
+                        if let Some(last) = line_link_spans.last_mut().filter(|s| s.href == *href) {
+                            let new_end = pen_x + scaled_w;
+                            last.width = (new_end - last.x).max(last.width);
+                            last.font_px = last.font_px.max(frag.font_size_px);
+                        } else {
+                            line_link_spans.push(LineLinkSpan {
+                                x: pen_x,
+                                width: scaled_w,
+                                y_offset: frag.y_offset,
+                                font_px: frag.font_size_px,
+                                href: href.clone(),
                             });
                         }
                     }
@@ -2242,6 +2320,7 @@ fn layout_text_block<'a>(
                 runs,
                 footnote_ids: line_fn_ids,
                 footnote_spans: line_fn_spans,
+                link_spans: line_link_spans,
             });
         }
     }
@@ -2547,6 +2626,7 @@ mod tests {
                 max_width: 160.0,
             }],
             footnotes: Vec::new(),
+            link_anchors: Vec::new(),
         };
 
         // Landscape: 200x100 -> gutter at x = 100 spanning y = 20..80

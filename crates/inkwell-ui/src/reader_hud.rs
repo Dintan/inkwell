@@ -41,6 +41,18 @@ pub struct ReaderHudState {
     pub scrubber_preview: Option<String>,
     /// Estimated reading minutes remaining in the current chapter (`None` on last page or unknown).
     pub est_chapter_minutes: Option<u32>,
+    /// When `true` (`footer_mode == 4`), render only a crisp 2px full-width e-ink progress hairline.
+    pub footer_hairline: bool,
+    /// Optional 1-2 line prose snippet shown beneath `scrubber_preview` in the floating Skim Preview Card.
+    pub scrubber_snippet: Option<String>,
+    /// When `true`, show a compact `Refs` pill in the bottom HUD bar (emitting `HudAction::OpenRefs`).
+    pub has_refs: bool,
+    /// `true` whenever a finger-in-book ribbon is planted anywhere in the book.
+    pub ribbon_active: bool,
+    /// `true` when the *current* page is the pinned ribbon page (renders physical silk ribbon on top-left edge).
+    pub is_ribbon_page: bool,
+    /// Active finger-in-book ribbon label when planted on a *different* page (`Some(lbl)` shows floating jump chip).
+    pub ribbon_label: Option<String>,
 }
 
 impl Default for ReaderHudState {
@@ -70,6 +82,12 @@ impl Default for ReaderHudState {
             jump_back_label: None,
             scrubber_preview: None,
             est_chapter_minutes: None,
+            footer_hairline: false,
+            scrubber_snippet: None,
+            has_refs: false,
+            ribbon_active: false,
+            is_ribbon_page: false,
+            ribbon_label: None,
         }
     }
 }
@@ -81,6 +99,9 @@ pub enum HudAction {
     ToggleBookmark,
     ToggleHeaderTitleAuthor,
     OpenToc,
+    OpenRefs,
+    ToggleRibbon,
+    JumpToRibbon,
     ToggleDarkMode,
     ShowSleepCover,
     OpenSettings,
@@ -102,6 +123,8 @@ struct HudLayout {
     cover_btn: (i32, i32, i32, i32),
     aa_btn: (i32, i32, i32, i32),
     prev_ch_btn: (i32, i32, i32, i32),
+    ribbon_btn: (i32, i32, i32, i32),
+    refs_btn: Option<(i32, i32, i32, i32)>,
     next_ch_btn: (i32, i32, i32, i32),
     scrubber_x: i32,
     scrubber_y: i32,
@@ -110,6 +133,10 @@ struct HudLayout {
 }
 
 fn compute_layout(width: u32, height: u32) -> HudLayout {
+    compute_layout_for_state(width, height, false)
+}
+
+fn compute_layout_for_state(width: u32, height: u32, has_refs: bool) -> HudLayout {
     let w = width as i32;
     let h = height as i32;
     let pill_h = 56;
@@ -117,24 +144,32 @@ fn compute_layout(width: u32, height: u32) -> HudLayout {
     let gap = 10;
 
     let back_btn = (PAD_X, pill_y, 152, pill_h);
-    // 5 compact 56x56 circular icon pills on the right (Search, Bookmark, TOC, Dark, Aa)
+    // 6 compact 56x56 icon pills on the right (Search, Ribbon/Pin, Bookmark, TOC, Dark, Aa)
     let icon_sz = 56;
     let aa_btn = (w - PAD_X - icon_sz, pill_y, icon_sz, icon_sz);
     let dark_btn = (aa_btn.0 - gap - icon_sz, pill_y, icon_sz, icon_sz);
     let toc_btn = (dark_btn.0 - gap - icon_sz, pill_y, icon_sz, icon_sz);
     let bookmark_btn = (toc_btn.0 - gap - icon_sz, pill_y, icon_sz, icon_sz);
-    let search_btn = (bookmark_btn.0 - gap - icon_sz, pill_y, icon_sz, icon_sz);
+    let ribbon_btn = (bookmark_btn.0 - gap - icon_sz, pill_y, icon_sz, icon_sz);
+    let search_btn = (ribbon_btn.0 - gap - icon_sz, pill_y, icon_sz, icon_sz);
     let cover_btn = (-1000, -1000, 0, 0);
 
     let bottom_top = h - BOTTOM_HUD_H;
-    let nav_w = 152;
+    let nav_w = 140;
     let nav_h = 60;
     let nav_y = bottom_top + 92;
     let prev_ch_btn = (PAD_X, nav_y, nav_w, nav_h);
     let next_ch_btn = (w - PAD_X - nav_w, nav_y, nav_w, nav_h);
+    let refs_btn = if has_refs {
+        let refs_w = 88;
+        Some((next_ch_btn.0 - 10 - refs_w, nav_y, refs_w, nav_h))
+    } else {
+        None
+    };
 
-    let scrubber_x = prev_ch_btn.0 + prev_ch_btn.2 + 28;
-    let scrubber_w = (next_ch_btn.0 - 28 - scrubber_x).max(80);
+    let scrubber_x = prev_ch_btn.0 + prev_ch_btn.2 + 24;
+    let scrubber_right = refs_btn.map(|r| r.0).unwrap_or(next_ch_btn.0) - 24;
+    let scrubber_w = (scrubber_right - scrubber_x).max(80);
     let scrubber_y = nav_y + nav_h / 2;
 
     HudLayout {
@@ -146,6 +181,8 @@ fn compute_layout(width: u32, height: u32) -> HudLayout {
         cover_btn,
         aa_btn,
         prev_ch_btn,
+        ribbon_btn,
+        refs_btn,
         next_ch_btn,
         scrubber_x,
         scrubber_y,
@@ -197,13 +234,12 @@ fn scrubber_preview_pill_rect(
         return None;
     }
     let preview = non_empty_trimmed(&state.scrubber_preview)?;
+    let snippet = non_empty_trimmed(&state.scrubber_snippet);
     let w = width as i32;
     let layout = compute_layout(width, height);
     let text_w = crate::draw::measure_ui_text(font, preview, 20.0);
-    let ph = 44;
-    let py = (layout.bottom_top - 58).max(TOP_BAR_H + 12);
 
-    if let Some((jb_x, _, jb_w, _)) = jb_rect {
+    let (px, pw) = if let Some((jb_x, _, jb_w, _)) = jb_rect {
         let min_x = jb_x + jb_w + 16;
         let right_limit = w - PAD_X;
         let avail_w = right_limit - min_x;
@@ -211,16 +247,56 @@ fn scrubber_preview_pill_rect(
             return None;
         }
         let max_w = avail_w.min(560);
-        let min_w = 140.min(max_w);
+        let min_w = if snippet.is_some() { 260 } else { 140 }.min(max_w);
         let pw = (text_w + 40).clamp(min_w, max_w);
         let px = ((w - pw) / 2).max(min_x).min(right_limit - pw);
-        Some((px, py, pw, ph))
+        (px, pw)
     } else {
         let max_w = (w - 2 * PAD_X).clamp(140, 560);
-        let pw = (text_w + 40).clamp(140.min(max_w), max_w);
+        let min_w = if snippet.is_some() { 360 } else { 140 }.min(max_w);
+        let pw = (text_w + 40).clamp(min_w, max_w);
         let px = (w - pw) / 2;
-        Some((px, py, pw, ph))
+        (px, pw)
+    };
+
+    let ph = if let Some(snip) = snippet {
+        let lines = wrap_ui_text(font, snip, 17.0, (pw - 36).max(80), 2);
+        44 + (lines.len().max(1) as i32) * 22 + 14
+    } else {
+        44
+    };
+    let py = (layout.bottom_top - ph - 14).max(TOP_BAR_H + 12);
+    Some((px, py, pw, ph))
+}
+
+fn ribbon_pill_rect(
+    width: u32,
+    height: u32,
+    state: &ReaderHudState,
+    jb_rect: Option<(i32, i32, i32, i32)>,
+    sp_rect: Option<(i32, i32, i32, i32)>,
+) -> Option<(i32, i32, i32, i32)> {
+    if !state.hud_visible {
+        return None;
     }
+    let label = non_empty_trimmed(&state.ribbon_label)?;
+    let w = width as i32;
+    let layout = compute_layout(width, height);
+    let text = format!("Ribbon · {label}");
+    let text_w = crate::draw::measure_ui_text(None, &text, 19.0);
+    let max_w = (w - 2 * PAD_X).clamp(180, 420);
+    let pill_w = (text_w + 40).clamp(160.min(max_w), max_w);
+    let pill_h = 46;
+    let pill_x = (w - pill_w) / 2;
+
+    let base_y = match (jb_rect, sp_rect) {
+        (Some((_, jy, _, _)), Some((_, sy, _, _))) => jy.min(sy) - pill_h - 10,
+        (Some((_, jy, _, _)), None) => jy - pill_h - 10,
+        (None, Some((_, sy, _, _))) => sy - pill_h - 10,
+        (None, None) => layout.bottom_top - 64,
+    };
+    let pill_y = base_y.max(TOP_BAR_H + 12);
+    Some((pill_x, pill_y, pill_w, pill_h))
 }
 
 /// Render the always-on minimalist reading chrome:
@@ -233,6 +309,11 @@ pub fn render_status_bar(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
     // Realistic folded paper dog-ear bookmark in top-right corner
     if state.is_bookmarked {
         draw_folded_dog_ear(buf, w, 48);
+    }
+
+    // Physical silk ribbon bookmark tail hanging from top-left page edge when this page is pinned
+    if state.is_ribbon_page {
+        draw_page_ribbon_tail(buf, 46, 18, 46);
     }
 
     // Whisper-subtle top-right clock + battery icon + % (shifts left cleanly when dog-ear is active)
@@ -291,6 +372,18 @@ pub fn render_status_bar(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
             }
         }
 
+        // Hairline-only footer mode (`footer_mode == 4`): zero text clutter
+        if state.footer_hairline {
+            let prog_y = h - 6;
+            fill_rect(buf, 0, prog_y, w, 2, 212);
+            let filled_w =
+                ((w as f32) * (state.book_percent.min(100) as f32) / 100.0).round() as i32;
+            if filled_w > 0 {
+                fill_rect(buf, 0, prog_y, filled_w, 2, 32);
+            }
+            return;
+        }
+
         // Quiet centered printed folio footer (omit bottom 2px tech progress bar)
         if !hide_footer_text {
             let folio_y = h - 42;
@@ -323,6 +416,16 @@ pub fn render_status_bar(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
                     );
                 }
             }
+        }
+        return;
+    }
+
+    if state.footer_hairline {
+        let prog_y = h - 6;
+        fill_rect(buf, 0, prog_y, w, 2, 212);
+        let filled_w = ((w as f32) * (state.book_percent.min(100) as f32) / 100.0).round() as i32;
+        if filled_w > 0 {
+            fill_rect(buf, 0, prog_y, filled_w, 2, 32);
         }
         return;
     }
@@ -386,7 +489,7 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
     }
 
     let w = buf.width as i32;
-    let layout = compute_layout(buf.width, buf.height);
+    let layout = compute_layout_for_state(buf.width, buf.height, state.has_refs);
 
     // --- Top bar: pure white + crisp 2px solid black rule ---
     fill_rect(buf, 0, 0, w, TOP_BAR_H, crate::theme::BG);
@@ -422,10 +525,15 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         }
     }
 
-    // Right 5 crisp 2px black-bordered E-Ink icon buttons: Search | Bookmark | TOC | Dark | Aa
+    // Right 6 crisp 2px black-bordered E-Ink icon buttons: Search | Ribbon/Pin | Bookmark | TOC | Dark | Aa
     let (sqx, sqy, sqw, sqh) = layout.search_btn;
     let sq_ink = crate::theme::draw_icon_button_frame(buf, layout.search_btn, false);
     draw_search_icon(buf, (sqx + sqw / 2) as f32, (sqy + sqh / 2) as f32, 9.5, sq_ink);
+
+    let ribbon_is_set = state.ribbon_active || non_empty_trimmed(&state.ribbon_label).is_some();
+    let (rx, ry, rw, rh) = layout.ribbon_btn;
+    let rb_fg = crate::theme::draw_icon_button_frame(buf, layout.ribbon_btn, ribbon_is_set);
+    draw_pin_ribbon_icon(buf, rx + rw / 2, ry + rh / 2, rb_fg);
 
     let (bmx, bmy, bmw, bmh) = layout.bookmark_btn;
     let bm_fg = crate::theme::draw_icon_button_frame(buf, layout.bookmark_btn, state.is_bookmarked);
@@ -505,8 +613,11 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         None,
     );
 
-    draw_hud_nav_btn(buf, layout.prev_ch_btn, "Prev Ch", false, font);
-    draw_hud_nav_btn(buf, layout.next_ch_btn, "Next Ch", true, font);
+    draw_hud_nav_btn(buf, layout.prev_ch_btn, "Ch", false, font);
+    if let Some(refs_btn) = layout.refs_btn {
+        crate::theme::draw_button(buf, refs_btn, "Refs", 20.0, false, true, font);
+    }
+    draw_hud_nav_btn(buf, layout.next_ch_btn, "Ch", true, font);
 
     // Plot the scrubber thumb across the whole book (`book_page / book_pages`) so it aligns
     // with `chapter_tick_fracs` and updates immediately when switching chapters via TOC.
@@ -526,7 +637,7 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         &state.chapter_tick_fracs,
     );
 
-    // --- Floating "Thumb-Hold" Jump-Back Chip & Scrubber Preview Chip (zero drop shadows!) ---
+    // --- Floating "Thumb-Hold" Jump-Back Chip, Skim Preview Card & Ribbon Chip (zero drop shadows!) ---
     let jb_rect = jump_back_pill_rect(buf.width, buf.height, state);
     if let Some((jx, jy, jw, jh)) = jb_rect {
         if let Some(label) = non_empty_trimmed(&state.jump_back_label) {
@@ -535,13 +646,79 @@ pub fn render_reader_hud(buf: &mut GrayBuffer, state: &ReaderHudState, font: Opt
         }
     }
 
-    if let Some((sx, sy, sw, sh)) =
-        scrubber_preview_pill_rect(buf.width, buf.height, state, jb_rect, font)
-    {
+    let sp_rect = scrubber_preview_pill_rect(buf.width, buf.height, state, jb_rect, font);
+    if let Some((sx, sy, sw, sh)) = sp_rect {
         if let Some(preview) = non_empty_trimmed(&state.scrubber_preview) {
-            crate::theme::draw_button(buf, (sx, sy, sw, sh), preview, 20.0, true, true, font);
+            if let Some(snip) = non_empty_trimmed(&state.scrubber_snippet) {
+                crate::theme::draw_card_frame(buf, sx, sy, sw, sh);
+                draw_ui_text_centered_bold(
+                    buf,
+                    font,
+                    preview,
+                    sx + sw / 2,
+                    sy + 11,
+                    19.0,
+                    crate::theme::INK,
+                    Some((sw - 28).max(40)),
+                );
+                draw_hline(buf, sx + 16, sy + 38, (sw - 32).max(20), 1, crate::theme::RULE_SUBTLE);
+                let lines = wrap_ui_text(font, snip, 17.0, (sw - 36).max(80), 2);
+                for (i, line) in lines.iter().enumerate() {
+                    draw_ui_text_centered(
+                        buf,
+                        font,
+                        line,
+                        sx + sw / 2,
+                        sy + 46 + (i as i32) * 22,
+                        17.0,
+                        crate::theme::INK_MUTED,
+                        Some((sw - 32).max(40)),
+                    );
+                }
+            } else {
+                crate::theme::draw_button(buf, (sx, sy, sw, sh), preview, 20.0, true, true, font);
+            }
         }
     }
+
+    if let Some(rb_rect) = ribbon_pill_rect(buf.width, buf.height, state, jb_rect, sp_rect) {
+        if let Some(lbl) = non_empty_trimmed(&state.ribbon_label) {
+            let text = format!("Ribbon · {lbl}");
+            crate::theme::draw_nav_button(buf, rb_rect, &text, false, true, font);
+        }
+    }
+}
+
+/// Physical monochrome silk ribbon bookmark tail hanging from the top page edge.
+fn draw_page_ribbon_tail(buf: &mut GrayBuffer, x: i32, w: i32, h: i32) {
+    let notch_h = (w / 2).max(6);
+    let body_h = (h - notch_h).max(8);
+    fill_rect(buf, x, 0, w, body_h, 24);
+    // Subtle inner woven highlight stripe
+    fill_rect(buf, x + 3, 0, 1, body_h - 2, 160);
+    fill_rect(buf, x + w - 4, 0, 1, body_h - 2, 160);
+    // Classic swallowtail V-notch at bottom
+    for dy in 0..notch_h {
+        let inset = dy;
+        let left_w = (w / 2 - inset).max(0);
+        if left_w > 0 {
+            fill_rect(buf, x, body_h + dy, left_w, 1, 24);
+            fill_rect(buf, x + w - left_w, body_h + dy, left_w, 1, 24);
+        }
+    }
+}
+
+/// Crisp geometric pushpin / place-holder icon for the top-bar Ribbon toggle.
+fn draw_pin_ribbon_icon(buf: &mut GrayBuffer, cx: i32, cy: i32, ink: u8) {
+    // Top cap bar
+    fill_rect(buf, cx - 7, cy - 11, 14, 3, ink);
+    // Body trapezoid/column
+    fill_rect(buf, cx - 4, cy - 8, 8, 8, ink);
+    // Flange shoulder
+    fill_rect(buf, cx - 9, cy, 18, 3, ink);
+    // Tapered needle tip
+    fill_rect(buf, cx - 1, cy + 3, 2, 7, ink);
+    fill_rect(buf, cx, cy + 10, 1, 3, ink);
 }
 
 fn draw_hud_pill(
@@ -588,7 +765,7 @@ fn hit_test_with_rect(
         }
         return None;
     }
-    let layout = compute_layout(width, height);
+    let layout = compute_layout_for_state(width, height, state.has_refs);
 
     if in_rect(layout.back_btn, ix, iy) {
         return Some((
@@ -643,6 +820,17 @@ fn hit_test_with_rect(
             clamp_rect(layout.prev_ch_btn, width, height),
         ));
     }
+    if in_rect(layout.ribbon_btn, ix, iy) {
+        return Some((
+            HudAction::ToggleRibbon,
+            clamp_rect(layout.ribbon_btn, width, height),
+        ));
+    }
+    if let Some(refs_btn) = layout.refs_btn {
+        if in_rect(refs_btn, ix, iy) {
+            return Some((HudAction::OpenRefs, clamp_rect(refs_btn, width, height)));
+        }
+    }
     if in_rect(layout.next_ch_btn, ix, iy) {
         return Some((
             HudAction::NextChapter,
@@ -665,10 +853,17 @@ fn hit_test_with_rect(
         ));
     }
 
-    // Floating "Thumb-Hold" Jump-Back Pill above the bottom scrubber (hit-tested before DismissHud)
-    if let Some(jb_rect) = jump_back_pill_rect(width, height, state) {
-        if in_rect(jb_rect, ix, iy) {
-            return Some((HudAction::JumpBack, clamp_rect(jb_rect, width, height)));
+    // Floating "Thumb-Hold" Jump-Back Pill & Ribbon Pill above the bottom scrubber (hit-tested before DismissHud)
+    let jb_rect = jump_back_pill_rect(width, height, state);
+    if let Some(jb) = jb_rect {
+        if in_rect(jb, ix, iy) {
+            return Some((HudAction::JumpBack, clamp_rect(jb, width, height)));
+        }
+    }
+    let sp_rect = scrubber_preview_pill_rect(width, height, state, jb_rect, None);
+    if let Some(rb) = ribbon_pill_rect(width, height, state, jb_rect, sp_rect) {
+        if in_rect(rb, ix, iy) {
+            return Some((HudAction::JumpToRibbon, clamp_rect(rb, width, height)));
         }
     }
 
@@ -1065,11 +1260,14 @@ pub fn render_landscape_sleep_spread(
         );
     }
 
-    // Quiet rounded wake pill near the bottom of the right page
+    // Subtle engraved-style monochrome EX LIBRIS crest ornament at bottom of right editorial panel
     let pill_w = (right_w - 110).clamp(260, 380);
     let pill_h = 44;
     let pill_x = right_cx - pill_w / 2;
     let pill_y = h - 122;
+    draw_ex_libris_crest(buf, right_cx, pill_y - 54, right_w - 100, "INKWELL EDITION", font);
+
+    // Quiet rounded wake pill near the bottom of the right page
     let pill_r = (pill_h as f32) * 0.5;
     fill_rounded_rect(
         buf,
@@ -1102,12 +1300,56 @@ pub fn render_landscape_sleep_spread(
     );
 }
 
+/// Draw a subtle engraved-style monochrome `EX LIBRIS · {name}` bookplate crest.
+fn draw_ex_libris_crest(
+    buf: &mut GrayBuffer,
+    cx: i32,
+    top_y: i32,
+    max_w: i32,
+    name: &str,
+    font: Option<&UiFont>,
+) {
+    let trimmed = name.trim();
+    let label = if trimmed.is_empty() {
+        "EX LIBRIS · INKWELL EDITION".to_string()
+    } else if trimmed.to_ascii_uppercase().starts_with("EX LIBRIS") {
+        trimmed.to_uppercase()
+    } else {
+        format!("EX LIBRIS · {}", trimmed.to_uppercase())
+    };
+
+    // Engraved top rule with crisp monochrome center diamond
+    let rule_half = (max_w / 2).clamp(48, 92);
+    draw_hline(buf, cx - rule_half, top_y + 3, rule_half - 10, 1, 148);
+    draw_hline(buf, cx + 10, top_y + 3, rule_half - 10, 1, 148);
+    fill_rect(buf, cx, top_y, 1, 7, 72);
+    fill_rect(buf, cx - 1, top_y + 1, 3, 5, 72);
+    fill_rect(buf, cx - 2, top_y + 2, 5, 3, 72);
+    fill_rect(buf, cx - 3, top_y + 3, 7, 1, 72);
+
+    draw_ui_text_centered(
+        buf,
+        font,
+        &label,
+        cx,
+        top_y + 12,
+        14.0,
+        80,
+        Some(max_w.max(120)),
+    );
+
+    // Subtle bottom hairline rule
+    let bot_half = (rule_half - 16).max(32);
+    draw_hline(buf, cx - bot_half, top_y + 32, bot_half * 2, 1, 168);
+}
+
 /// Interactive actions on the end-of-book Colophon / Endpaper screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColophonAction {
     BackToPage,
     ReturnToLibrary,
     SetRating(u8),
+    OpenNextInSeries,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1115,23 +1357,47 @@ struct ColophonLayout {
     back_btn: (i32, i32, i32, i32),
     library_btn: (i32, i32, i32, i32),
     star_boxes: [(i32, i32, i32, i32); 5],
+    next_card: Option<(i32, i32, i32, i32)>,
 }
 
-fn compute_colophon_layout(width: u32, height: u32) -> ColophonLayout {
+fn compute_colophon_layout_ex(width: u32, height: u32, has_next_book: bool) -> ColophonLayout {
     let w = width as i32;
     let h = height as i32;
-    let pill_h = 64;
+    let landscape = h < 1200;
+    let pill_h = if has_next_book && landscape { 58 } else { 64 };
     let gap = 24;
     let pill_w = ((w - 200 - gap) / 2).clamp(210, 310);
     let total_w = pill_w * 2 + gap;
     let start_x = (w - total_w) / 2;
-    let pill_y = (h - 196).max((h * 72) / 100);
+    let pill_y = if has_next_book {
+        if landscape {
+            h - 144
+        } else {
+            h - 168
+        }
+    } else {
+        (h - 196).max((h * 72) / 100)
+    };
     let back_btn = (start_x, pill_y, pill_w, pill_h);
     let library_btn = (start_x + pill_w + gap, pill_y, pill_w, pill_h);
 
+    let next_card = if has_next_book {
+        let card_h = if landscape { 108 } else { 128 };
+        let card_w = (w - 200).clamp(500, 680);
+        let card_x = (w - card_w) / 2;
+        let card_y = pill_y - card_h - if landscape { 20 } else { 28 };
+        Some((card_x, card_y, card_w, card_h))
+    } else {
+        None
+    };
+
     let star_sz = 48;
     let stars_x0 = (w - 5 * star_sz) / 2;
-    let stars_y = pill_y - (h / 9).clamp(124, 176);
+    let stars_y = if let Some((_, card_y, _, _)) = next_card {
+        card_y - if landscape { 98 } else { 122 }
+    } else {
+        pill_y - (h / 9).clamp(124, 176)
+    };
     let star_boxes = [
         (stars_x0, stars_y, star_sz, star_sz),
         (stars_x0 + star_sz, stars_y, star_sz, star_sz),
@@ -1144,6 +1410,7 @@ fn compute_colophon_layout(width: u32, height: u32) -> ColophonLayout {
         back_btn,
         library_btn,
         star_boxes,
+        next_card,
     }
 }
 
@@ -1159,8 +1426,39 @@ pub fn render_book_colophon(
     community_rating: Option<f32>,
     font: Option<&UiFont>,
 ) {
+    render_book_colophon_ex(
+        buf,
+        title,
+        author,
+        total_pages,
+        est_minutes,
+        my_rating,
+        community_rating,
+        None,
+        "INKWELL EDITION",
+        font,
+    );
+}
+
+/// Extended End-of-Book Colophon renderer with engraved Ex Libris bookplate crest
+/// and optional "Up Next in Series" continuation card.
+#[allow(clippy::too_many_arguments)]
+pub fn render_book_colophon_ex(
+    buf: &mut GrayBuffer,
+    title: &str,
+    author: &str,
+    total_pages: usize,
+    est_minutes: u32,
+    my_rating: u8,
+    community_rating: Option<f32>,
+    next_book: Option<(&str, Option<&[u8]>)>,
+    ex_libris_name: &str,
+    font: Option<&UiFont>,
+) {
     let w = buf.width as i32;
     let h = buf.height as i32;
+    let has_next = next_book.is_some();
+    let landscape = h < 1200;
 
     // Soft off-white paper canvas
     buf.fill(250);
@@ -1169,8 +1467,16 @@ pub fn render_book_colophon(
     stroke_rect(buf, 48, 48, w - 96, h - 96, 2, 36);
     stroke_rect(buf, 62, 62, w - 124, h - 124, 1, 152);
 
+    // Engraved-style monochrome Ex Libris crest near the top of the colophon frame
+    let crest_y = if landscape { 80 } else { 94 };
+    draw_ex_libris_crest(buf, w / 2, crest_y, w - 220, ex_libris_name, font);
+
     // Centered "— FINIS —" small label
-    let finis_y = (h * 22) / 100;
+    let finis_y = if has_next {
+        if landscape { 144 } else { (h * 16) / 100 }
+    } else {
+        (h * 22) / 100
+    };
     draw_ui_text_centered(buf, font, "— FINIS —", w / 2, finis_y, 18.0, 108, None);
 
     // Bold Book Title
@@ -1179,22 +1485,32 @@ pub fn render_book_colophon(
     } else {
         title.trim()
     };
-    let title_sz: f32 = if display_title.chars().count() > 42 {
-        36.0
+    let title_sz: f32 = if display_title.chars().count() > 42 || (has_next && landscape) {
+        34.0
     } else {
         44.0
     };
-    let line_step = (title_sz * 1.28).round() as i32;
-    let lines = wrap_ui_text(font, display_title, title_sz, w - 200, 4);
+    let line_step = (title_sz * 1.26).round() as i32;
+    let max_lines = if has_next && landscape { 3 } else { 4 };
+    let lines = wrap_ui_text(font, display_title, title_sz, w - 200, max_lines);
     let total_title_h = (lines.len() as i32) * line_step;
-    let mut ty = (h * 41) / 100 - total_title_h / 2;
+    let title_center_y = if has_next {
+        if landscape {
+            (h * 29) / 100
+        } else {
+            (h * 33) / 100
+        }
+    } else {
+        (h * 41) / 100
+    };
+    let mut ty = (title_center_y - total_title_h / 2).max(finis_y + 34);
     for line in &lines {
         draw_ui_text_centered_bold(buf, font, line, w / 2, ty, title_sz, 16, Some(w - 180));
         ty += line_step;
     }
 
     // Muted Author name
-    let mut cursor_y = ty + 14;
+    let mut cursor_y = ty + 12;
     if !author.trim().is_empty() {
         draw_ui_text_centered(
             buf,
@@ -1206,9 +1522,9 @@ pub fn render_book_colophon(
             84,
             Some(w - 180),
         );
-        cursor_y += 44;
+        cursor_y += if has_next && landscape { 36 } else { 44 };
     } else {
-        cursor_y += 16;
+        cursor_y += 14;
     }
 
     // Delicate ornament rule
@@ -1233,13 +1549,13 @@ pub fn render_book_colophon(
         font,
         &summary,
         w / 2,
-        cursor_y + 28,
+        cursor_y + 24,
         20.0,
         96,
         Some(w - 180),
     );
 
-    let layout = compute_colophon_layout(buf.width, buf.height);
+    let layout = compute_colophon_layout_ex(buf.width, buf.height, has_next);
 
     // Optional muted community rating line above the 5 interactive stars
     if let Some(c) = community_rating.filter(|&v| v.is_finite() && v > 0.0) {
@@ -1249,7 +1565,7 @@ pub fn render_book_colophon(
             font,
             &comm_text,
             w / 2,
-            layout.star_boxes[0].1 - 30,
+            layout.star_boxes[0].1 - 28,
             18.0,
             108,
             Some(w - 180),
@@ -1278,11 +1594,74 @@ pub fn render_book_colophon(
         font,
         &rating_caption,
         w / 2,
-        layout.star_boxes[0].1 + layout.star_boxes[0].3 + 10,
+        layout.star_boxes[0].1 + layout.star_boxes[0].3 + 8,
         18.0,
         caption_ink,
         Some(w - 180),
     );
+
+    // Optional "Up Next in Series" continuation card cleanly above the bottom pills
+    if let (Some((next_title, next_cover)), Some((cx, cy, cw, ch))) = (next_book, layout.next_card)
+    {
+        crate::theme::draw_card_frame(buf, cx, cy, cw, ch);
+
+        let mut text_x = cx + 22;
+        if let Some(cov_bytes) = next_cover {
+            let cov_h = (ch - 22).max(48);
+            let cov_w = ((cov_h as f32) * 0.74).round() as i32;
+            let cov_x = cx + 14;
+            let cov_y = cy + (ch - cov_h) / 2;
+            if draw_cover_image(buf, cov_bytes, cov_x, cov_y, cov_w, cov_h) {
+                stroke_rect(buf, cov_x, cov_y, cov_w, cov_h, 1, 128);
+                text_x = cov_x + cov_w + 18;
+            }
+        }
+
+        let btn_w = 160;
+        let btn_h = 46;
+        let btn_x = cx + cw - 16 - btn_w;
+        let btn_y = cy + (ch - btn_h) / 2;
+        crate::theme::draw_button(
+            buf,
+            (btn_x, btn_y, btn_w, btn_h),
+            "Read Next ›",
+            19.0,
+            true,
+            true,
+            font,
+        );
+
+        let text_max_w = (btn_x - 16 - text_x).max(80);
+        let kicker_y = cy + 20;
+        draw_ui_text(
+            buf,
+            font,
+            "UP NEXT IN SERIES",
+            text_x,
+            kicker_y,
+            14.0,
+            96,
+            Some(text_max_w),
+        );
+        let next_display = if next_title.trim().is_empty() {
+            "Next Volume"
+        } else {
+            next_title.trim()
+        };
+        let next_lines = wrap_ui_text(font, next_display, 21.0, text_max_w, 2);
+        for (i, line) in next_lines.iter().enumerate() {
+            draw_ui_text_bold(
+                buf,
+                font,
+                line,
+                text_x,
+                kicker_y + 24 + (i as i32) * 26,
+                21.0,
+                16,
+                Some(text_max_w),
+            );
+        }
+    }
 
     // Two centered modern pills: < Back to Book | Return to Library
     draw_hud_pill(buf, layout.back_btn, "‹ Back to Book", false, font);
@@ -1292,10 +1671,11 @@ pub fn render_book_colophon(
 fn colophon_hit_test_with_rect(
     width: u32,
     height: u32,
+    has_next_book: bool,
     x: u32,
     y: u32,
 ) -> Option<(ColophonAction, Option<Rect>)> {
-    let layout = compute_colophon_layout(width, height);
+    let layout = compute_colophon_layout_ex(width, height, has_next_book);
     let ix = x as i32;
     let iy = y as i32;
     for (idx, &star_box) in layout.star_boxes.iter().enumerate() {
@@ -1303,6 +1683,14 @@ fn colophon_hit_test_with_rect(
             return Some((
                 ColophonAction::SetRating((idx + 1) as u8),
                 clamp_rect(star_box, width, height),
+            ));
+        }
+    }
+    if let Some(card) = layout.next_card {
+        if in_rect(card, ix, iy) {
+            return Some((
+                ColophonAction::OpenNextInSeries,
+                clamp_rect(card, width, height),
             ));
         }
     }
@@ -1323,12 +1711,34 @@ fn colophon_hit_test_with_rect(
 
 /// Hit-test a tap at `(x, y)` on the end-of-book Colophon screen.
 pub fn colophon_hit_test(width: u32, height: u32, x: u32, y: u32) -> Option<ColophonAction> {
-    colophon_hit_test_with_rect(width, height, x, y).map(|(a, _)| a)
+    colophon_hit_test_ex(width, height, false, x, y)
+}
+
+/// Hit-test a tap at `(x, y)` on the extended end-of-book Colophon screen.
+pub fn colophon_hit_test_ex(
+    width: u32,
+    height: u32,
+    has_next_book: bool,
+    x: u32,
+    y: u32,
+) -> Option<ColophonAction> {
+    colophon_hit_test_with_rect(width, height, has_next_book, x, y).map(|(a, _)| a)
 }
 
 /// Return the exact pixel `Rect` of the tapped Colophon pill at `(x, y)`.
 pub fn colophon_hit_rect(width: u32, height: u32, x: u32, y: u32) -> Option<Rect> {
-    colophon_hit_test_with_rect(width, height, x, y).and_then(|(_, r)| r)
+    colophon_hit_rect_ex(width, height, false, x, y)
+}
+
+/// Return the exact pixel `Rect` of the tapped extended Colophon widget at `(x, y)`.
+pub fn colophon_hit_rect_ex(
+    width: u32,
+    height: u32,
+    has_next_book: bool,
+    x: u32,
+    y: u32,
+) -> Option<Rect> {
+    colophon_hit_test_with_rect(width, height, has_next_book, x, y).and_then(|(_, r)| r)
 }
 
 /// Interactive controls for the full-screen image/map viewer (stock Kindle parity).
@@ -1551,6 +1961,485 @@ pub fn image_viewer_hud_hit_test(
     None
 }
 
+/// Interactive actions emitted by the modal text Reference Quick-Peek card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefPeekAction {
+    PrevPage,
+    NextPage,
+    OpenFullChapter,
+    Close,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RefPeekLayout {
+    card: (i32, i32, i32, i32),
+    close_btn: (i32, i32, i32, i32),
+    header_bottom: i32,
+    body_x: i32,
+    body_y: i32,
+    body_w: i32,
+    body_h: i32,
+    footer_top: i32,
+    prev_btn: (i32, i32, i32, i32),
+    page_cx: i32,
+    next_btn: (i32, i32, i32, i32),
+    open_btn: (i32, i32, i32, i32),
+}
+
+const REF_PEEK_BODY_SIZE: f32 = 22.0;
+const REF_PEEK_LINE_H: i32 = 34;
+
+fn compute_ref_peek_layout(width: u32, height: u32) -> RefPeekLayout {
+    let w = width as i32;
+    let h = height as i32;
+    let landscape = w > h;
+    let card_w = if landscape {
+        (w - 220).clamp(640, 1080)
+    } else {
+        (w - 96).clamp(520, 960)
+    };
+    let card_h = if landscape {
+        (h - 160).clamp(520, 880)
+    } else {
+        (h - 320).clamp(600, 1060)
+    };
+    let card_x = (w - card_w) / 2;
+    let card_y = (h - card_h) / 2;
+    let pad = 32;
+    let header_h = 74;
+    let close_sz = 48;
+    let close_btn = (
+        card_x + card_w - pad - close_sz,
+        card_y + (header_h - close_sz) / 2,
+        close_sz,
+        close_sz,
+    );
+    let header_bottom = card_y + header_h;
+    let footer_h = 76;
+    let footer_top = card_y + card_h - footer_h;
+
+    let body_x = card_x + pad;
+    let body_y = header_bottom + 24;
+    let body_w = (card_w - 2 * pad).max(160);
+    let body_h = (footer_top - body_y - 20).max(REF_PEEK_LINE_H);
+
+    let btn_h = 46;
+    let btn_y = footer_top + (footer_h - btn_h) / 2;
+    let nav_w = 112;
+    let open_w = if landscape { 196 } else { 184 };
+    let prev_btn = (card_x + pad, btn_y, nav_w, btn_h);
+    let open_btn = (card_x + card_w - pad - open_w, btn_y, open_w, btn_h);
+    let next_btn = (open_btn.0 - 16 - nav_w, btn_y, nav_w, btn_h);
+    let page_cx = (prev_btn.0 + prev_btn.2 + next_btn.0) / 2;
+
+    RefPeekLayout {
+        card: (card_x, card_y, card_w, card_h),
+        close_btn,
+        header_bottom,
+        body_x,
+        body_y,
+        body_w,
+        body_h,
+        footer_top,
+        prev_btn,
+        page_cx,
+        next_btn,
+        open_btn,
+    }
+}
+
+fn wrap_ref_peek_lines(font: Option<&UiFont>, body_text: &str, max_w: i32) -> Vec<String> {
+    let mut all_lines = Vec::new();
+    for raw_para in body_text.split('\n') {
+        let para = raw_para.trim();
+        if para.is_empty() {
+            if !all_lines.is_empty() && !all_lines.last().is_some_and(String::is_empty) {
+                all_lines.push(String::new());
+            }
+            continue;
+        }
+        let wrapped = wrap_ui_text(font, para, REF_PEEK_BODY_SIZE, max_w, usize::MAX);
+        if !all_lines.is_empty() && !all_lines.last().is_some_and(String::is_empty) {
+            all_lines.push(String::new());
+        }
+        all_lines.extend(wrapped);
+    }
+    while all_lines.last().is_some_and(String::is_empty) {
+        all_lines.pop();
+    }
+    all_lines
+}
+
+/// Render a crisp monochrome modal quick-peek overlay card for text References (glossary,
+/// dramatis personae, appendices). Returns the total page count calculated from wrapped lines
+/// so the caller can clamp pagination cleanly.
+pub fn render_ref_peek_card(
+    buf: &mut GrayBuffer,
+    title: &str,
+    body_text: &str,
+    page: usize,
+    font: Option<&UiFont>,
+) -> usize {
+    let l = compute_ref_peek_layout(buf.width, buf.height);
+    let (cx, cy, cw, ch) = l.card;
+
+    // Pure white card with crisp 2px solid black border (zero drop shadows)
+    fill_rounded_rect(
+        buf,
+        cx as f32,
+        cy as f32,
+        cw as f32,
+        ch as f32,
+        crate::theme::RADIUS_CARD,
+        crate::theme::BG,
+    );
+    stroke_rounded_rect(
+        buf,
+        cx as f32,
+        cy as f32,
+        cw as f32,
+        ch as f32,
+        crate::theme::RADIUS_CARD,
+        crate::theme::BORDER_W,
+        crate::theme::BORDER,
+    );
+
+    // Header: bold title + close pill
+    let title_max_w = (l.close_btn.0 - l.body_x - 16).max(80);
+    let display_title = if title.trim().is_empty() {
+        "Reference"
+    } else {
+        title.trim()
+    };
+    draw_ui_text_bold(
+        buf,
+        font,
+        display_title,
+        l.body_x,
+        cy + (l.header_bottom - cy - 24) / 2,
+        24.0,
+        crate::theme::INK,
+        Some(title_max_w),
+    );
+    crate::theme::draw_close_button(buf, l.close_btn);
+    draw_hline(
+        buf,
+        cx + 2,
+        l.header_bottom,
+        cw - 4,
+        2,
+        crate::theme::BORDER,
+    );
+
+    // Body: clean readable wrapped prose preserving paragraph breaks
+    let lines = wrap_ref_peek_lines(font, body_text, l.body_w);
+    let lines_per_page = (l.body_h / REF_PEEK_LINE_H).max(1) as usize;
+    let total_pages = lines.len().div_ceil(lines_per_page).max(1);
+    let cur_page = page.min(total_pages - 1);
+    let start = cur_page * lines_per_page;
+    let end = (start + lines_per_page).min(lines.len());
+
+    if lines.is_empty() {
+        draw_ui_text_centered(
+            buf,
+            font,
+            "No reference text available",
+            cx + cw / 2,
+            l.body_y + l.body_h / 2 - 11,
+            20.0,
+            crate::theme::INK_MUTED,
+            Some(l.body_w),
+        );
+    } else {
+        let mut y = l.body_y;
+        for line in &lines[start..end] {
+            if !line.is_empty() {
+                draw_ui_text(
+                    buf,
+                    font,
+                    line,
+                    l.body_x,
+                    y,
+                    REF_PEEK_BODY_SIZE,
+                    crate::theme::INK,
+                    Some(l.body_w),
+                );
+            }
+            y += REF_PEEK_LINE_H;
+        }
+    }
+
+    // Bottom bar: crisp rule + ‹ Prev | Page X of Y | Next › | Open Chapter
+    draw_hline(
+        buf,
+        cx + 2,
+        l.footer_top,
+        cw - 4,
+        2,
+        crate::theme::BORDER,
+    );
+    crate::theme::draw_nav_button(
+        buf,
+        l.prev_btn,
+        "Prev",
+        false,
+        total_pages > 1 && cur_page > 0,
+        font,
+    );
+    let page_label = format!("Page {} of {}", cur_page + 1, total_pages);
+    let page_max_w = (l.next_btn.0 - (l.prev_btn.0 + l.prev_btn.2) - 16).max(60);
+    draw_ui_text_centered(
+        buf,
+        font,
+        &page_label,
+        l.page_cx,
+        l.prev_btn.1 + (l.prev_btn.3 - 19) / 2,
+        19.0,
+        crate::theme::INK_MUTED,
+        Some(page_max_w),
+    );
+    crate::theme::draw_nav_button(
+        buf,
+        l.next_btn,
+        "Next",
+        true,
+        total_pages > 1 && cur_page + 1 < total_pages,
+        font,
+    );
+    crate::theme::draw_button(
+        buf,
+        l.open_btn,
+        "Open Chapter",
+        19.0,
+        true,
+        true,
+        font,
+    );
+
+    total_pages
+}
+
+/// Hit-test a tap at `(x, y)` on the modal Reference Quick-Peek overlay card.
+pub fn ref_peek_hit_test(
+    width: u32,
+    height: u32,
+    total_pages: usize,
+    x: u32,
+    y: u32,
+) -> Option<RefPeekAction> {
+    let l = compute_ref_peek_layout(width, height);
+    let ix = x as i32;
+    let iy = y as i32;
+
+    if !in_rect(l.card, ix, iy) || in_rect(l.close_btn, ix, iy) {
+        return Some(RefPeekAction::Close);
+    }
+    if in_rect(l.open_btn, ix, iy) {
+        return Some(RefPeekAction::OpenFullChapter);
+    }
+    if total_pages > 1 {
+        if in_rect(l.prev_btn, ix, iy) {
+            return Some(RefPeekAction::PrevPage);
+        }
+        if in_rect(l.next_btn, ix, iy) {
+            return Some(RefPeekAction::NextPage);
+        }
+    }
+    None
+}
+
+/// Interactive actions emitted by the "Previously…" re-entry card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviouslyAction {
+    Continue,
+    Dismiss,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PreviouslyLayout {
+    card: (i32, i32, i32, i32),
+    continue_btn: (i32, i32, i32, i32),
+}
+
+fn compute_previously_layout(width: u32, height: u32) -> PreviouslyLayout {
+    let w = width as i32;
+    let h = height as i32;
+    let landscape = w > h;
+    let card_w = if landscape {
+        (w - 360).clamp(560, 820)
+    } else {
+        (w - 144).clamp(480, 780)
+    };
+    let card_h = if landscape { 430 } else { 476 };
+    let card_x = (w - card_w) / 2;
+    let card_y = (h - card_h) / 2;
+    let btn_w = 276;
+    let btn_h = 56;
+    let btn_x = card_x + (card_w - btn_w) / 2;
+    let btn_y = card_y + card_h - 36 - btn_h;
+    PreviouslyLayout {
+        card: (card_x, card_y, card_w, card_h),
+        continue_btn: (btn_x, btn_y, btn_w, btn_h),
+    }
+}
+
+/// Render a quiet, fine-press monochrome "Previously…" re-entry card centered over the reading page.
+#[allow(clippy::too_many_arguments)]
+pub fn render_previously_card(
+    buf: &mut GrayBuffer,
+    book_title: &str,
+    chapter_title: &str,
+    snippet: &str,
+    progress_pct: u8,
+    days_ago: u64,
+    time_read_mins: u32,
+    font: Option<&UiFont>,
+) {
+    let l = compute_previously_layout(buf.width, buf.height);
+    let (cx, cy, cw, ch) = l.card;
+    let pad = 44;
+    let inner_w = (cw - 2 * pad).max(120);
+    let center_x = cx + cw / 2;
+
+    // Fine-press monochrome card with crisp 2px outer border + delicate 1px inset rule
+    fill_rounded_rect(
+        buf,
+        cx as f32,
+        cy as f32,
+        cw as f32,
+        ch as f32,
+        crate::theme::RADIUS_CARD,
+        crate::theme::BG,
+    );
+    stroke_rounded_rect(
+        buf,
+        cx as f32,
+        cy as f32,
+        cw as f32,
+        ch as f32,
+        crate::theme::RADIUS_CARD,
+        crate::theme::BORDER_W,
+        crate::theme::BORDER,
+    );
+    stroke_rect(buf, cx + 10, cy + 10, cw - 20, ch - 20, 1, crate::theme::RULE_SUBTLE);
+
+    let eyebrow = match days_ago {
+        0 => "PREVIOUSLY · TODAY".to_string(),
+        1 => "PREVIOUSLY · 1 DAY AGO".to_string(),
+        n => format!("PREVIOUSLY · {n} DAYS AGO"),
+    };
+    draw_ui_text_centered(
+        buf,
+        font,
+        &eyebrow,
+        center_x,
+        cy + 36,
+        15.0,
+        crate::theme::INK_MUTED,
+        Some(inner_w),
+    );
+
+    let display_book = book_title.trim();
+    if !display_book.is_empty() {
+        draw_ui_text_centered(
+            buf,
+            font,
+            display_book,
+            center_x,
+            cy + 66,
+            17.0,
+            crate::theme::INK_MUTED,
+            Some(inner_w),
+        );
+    }
+
+    let display_ch = if chapter_title.trim().is_empty() {
+        "Current Chapter"
+    } else {
+        chapter_title.trim()
+    };
+    draw_ui_text_centered_bold(
+        buf,
+        font,
+        display_ch,
+        center_x,
+        cy + 98,
+        26.0,
+        crate::theme::INK,
+        Some(inner_w),
+    );
+
+    let rule_w = (cw / 3).clamp(120, 220);
+    draw_hline(buf, center_x - rule_w / 2, cy + 144, rule_w, 1, crate::theme::BORDER);
+
+    let snip_trimmed = snippet.trim();
+    let max_snip_lines = if buf.width > buf.height { 2 } else { 3 };
+    if !snip_trimmed.is_empty() {
+        let quoted = format!("\u{201C}{snip_trimmed}\u{201D}");
+        let lines = wrap_ui_text(font, &quoted, 20.0, inner_w, max_snip_lines);
+        let line_h = 30;
+        let block_h = (lines.len() as i32) * line_h;
+        let mut sy = cy + 168 + ((110 - block_h).max(0) / 2);
+        for line in &lines {
+            draw_ui_text_centered(
+                buf,
+                font,
+                line,
+                center_x,
+                sy,
+                20.0,
+                crate::theme::INK,
+                Some(inner_w),
+            );
+            sy += line_h;
+        }
+    }
+
+    let time_str = if time_read_mins >= 60 {
+        format!("{}h {}m read", time_read_mins / 60, time_read_mins % 60)
+    } else if time_read_mins > 0 {
+        format!("{time_read_mins}m read")
+    } else {
+        "Just started".to_string()
+    };
+    let summary = format!("{}% · {}", progress_pct.min(100), time_str);
+    draw_ui_text_centered(
+        buf,
+        font,
+        &summary,
+        center_x,
+        l.continue_btn.1 - 44,
+        18.0,
+        crate::theme::INK_MUTED,
+        Some(inner_w),
+    );
+
+    crate::theme::draw_button(
+        buf,
+        l.continue_btn,
+        "Continue Reading",
+        21.0,
+        true,
+        true,
+        font,
+    );
+}
+
+/// Hit-test a tap at `(x, y)` on the "Previously…" re-entry card.
+/// Tapping outside the card emits `Some(PreviouslyAction::Dismiss)`.
+pub fn previously_hit_test(width: u32, height: u32, x: u32, y: u32) -> Option<PreviouslyAction> {
+    let l = compute_previously_layout(width, height);
+    let ix = x as i32;
+    let iy = y as i32;
+    if !in_rect(l.card, ix, iy) {
+        return Some(PreviouslyAction::Dismiss);
+    }
+    if in_rect(l.continue_btn, ix, iy) {
+        return Some(PreviouslyAction::Continue);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1632,7 +2521,7 @@ mod tests {
             // Off-white paper canvas
             assert_eq!(buf.pixels[0], 250);
 
-            let layout = compute_colophon_layout(w, h);
+            let layout = compute_colophon_layout_ex(w, h, false);
             let back_btn = layout.back_btn;
             let lib_btn = layout.library_btn;
             assert_eq!(
@@ -1691,7 +2580,7 @@ mod tests {
             None,
             None,
         );
-        let layout = compute_colophon_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        let layout = compute_colophon_layout_ex(DEFAULT_WIDTH, DEFAULT_HEIGHT, false);
         for &star_box in &layout.star_boxes {
             let cx = (star_box.0 + star_box.2 / 2) as u32;
             let cy = (star_box.1 + star_box.3 / 2) as u32;
@@ -1917,6 +2806,192 @@ mod tests {
             assert_eq!(
                 image_viewer_hud_hit_test(w, h, true, (l.rotate.0 + l.rotate.2 / 2) as u32, (l.rotate.1 + l.rotate.3 / 2) as u32),
                 Some(ImageViewerAction::Rotate)
+            );
+        }
+    }
+
+    #[test]
+    fn hud_hairline_ribbon_refs_snippet_and_colophon_next_book() {
+        // 1. Hairline footer renders 2px full-width track (212) and fill (32) at y = h - 6
+        let mut state = ReaderHudState {
+            book_percent: 50,
+            footer_hairline: true,
+            hud_visible: false,
+            ..ReaderHudState::default()
+        };
+        let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_status_bar(&mut buf, &state, None);
+        let prog_y = DEFAULT_HEIGHT - 6;
+        assert_eq!(buf.pixels[(prog_y * DEFAULT_WIDTH + 10) as usize], 32);
+        assert_eq!(
+            buf.pixels[(prog_y * DEFAULT_WIDTH + DEFAULT_WIDTH - 10) as usize],
+            212
+        );
+
+        // 2. Visible HUD with has_refs, ribbon_label, jump_back_label, scrubber_preview + snippet
+        state.hud_visible = true;
+        state.has_refs = true;
+        state.ribbon_label = Some("Ch. 3 · p. 44".into());
+        state.jump_back_label = Some("p. 12".into());
+        state.scrubber_preview = Some("Ch. 8 · p. 180 (50%)".into());
+        state.scrubber_snippet = Some("The wind rose over the ridges as night fell across the valley.".into());
+        render_reader_hud(&mut buf, &state, None);
+
+        let l = compute_layout_for_state(DEFAULT_WIDTH, DEFAULT_HEIGHT, true);
+        let refs_btn = l.refs_btn.expect("refs_btn should be present");
+        assert_eq!(
+            hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                &state,
+                (refs_btn.0 + refs_btn.2 / 2) as u32,
+                (refs_btn.1 + refs_btn.3 / 2) as u32,
+            ),
+            Some(HudAction::OpenRefs)
+        );
+        assert_eq!(
+            hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                &state,
+                (l.ribbon_btn.0 + l.ribbon_btn.2 / 2) as u32,
+                (l.ribbon_btn.1 + l.ribbon_btn.3 / 2) as u32,
+            ),
+            Some(HudAction::ToggleRibbon)
+        );
+        let jb = jump_back_pill_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state);
+        let sp = scrubber_preview_pill_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state, jb, None);
+        let rb = ribbon_pill_rect(DEFAULT_WIDTH, DEFAULT_HEIGHT, &state, jb, sp)
+            .expect("ribbon pill rect should exist");
+        assert_eq!(
+            hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                &state,
+                (rb.0 + rb.2 / 2) as u32,
+                (rb.1 + rb.3 / 2) as u32,
+            ),
+            Some(HudAction::JumpToRibbon)
+        );
+
+        // 3. Extended colophon with Up Next in Series card in both Portrait & Landscape
+        for &(w, h) in &[(DEFAULT_WIDTH, DEFAULT_HEIGHT), (1448, 1072)] {
+            let mut cbuf = GrayBuffer::new(w, h, 255);
+            render_book_colophon_ex(
+                &mut cbuf,
+                "Empire of Silence",
+                "Christopher Ruocchio",
+                612,
+                510,
+                4,
+                Some(4.5),
+                Some(("Howling Dark", None)),
+                "ASTER LIBRARY",
+                None,
+            );
+            let cl = compute_colophon_layout_ex(w, h, true);
+            let card = cl.next_card.expect("next_card should exist");
+            assert_eq!(
+                colophon_hit_test_ex(
+                    w,
+                    h,
+                    true,
+                    (card.0 + card.2 / 2) as u32,
+                    (card.1 + card.3 / 2) as u32,
+                ),
+                Some(ColophonAction::OpenNextInSeries)
+            );
+            assert!(colophon_hit_rect_ex(
+                w,
+                h,
+                true,
+                (card.0 + card.2 / 2) as u32,
+                (card.1 + card.3 / 2) as u32,
+            )
+            .is_some());
+        }
+    }
+
+    #[test]
+    fn ref_peek_and_previously_cards_render_and_hit_test() {
+        let long_body = (0..28)
+            .map(|i| format!("Paragraph {} explaining a key archival reference entry in crisp editorial prose for pagination testing.", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+
+        for &(w, h) in &[(DEFAULT_WIDTH, DEFAULT_HEIGHT), (1448, 1072)] {
+            let mut buf = GrayBuffer::new(w, h, 255);
+            let total_pages = render_ref_peek_card(&mut buf, "Glossary", &long_body, 0, None);
+            assert!(total_pages > 1, "long reference text should paginate");
+
+            let l = compute_ref_peek_layout(w, h);
+            // Outside closes
+            assert_eq!(ref_peek_hit_test(w, h, total_pages, 10, 10), Some(RefPeekAction::Close));
+            // Close button
+            assert_eq!(
+                ref_peek_hit_test(
+                    w,
+                    h,
+                    total_pages,
+                    (l.close_btn.0 + l.close_btn.2 / 2) as u32,
+                    (l.close_btn.1 + l.close_btn.3 / 2) as u32,
+                ),
+                Some(RefPeekAction::Close)
+            );
+            // Prev / Next / Open Chapter
+            assert_eq!(
+                ref_peek_hit_test(
+                    w,
+                    h,
+                    total_pages,
+                    (l.prev_btn.0 + l.prev_btn.2 / 2) as u32,
+                    (l.prev_btn.1 + l.prev_btn.3 / 2) as u32,
+                ),
+                Some(RefPeekAction::PrevPage)
+            );
+            assert_eq!(
+                ref_peek_hit_test(
+                    w,
+                    h,
+                    total_pages,
+                    (l.next_btn.0 + l.next_btn.2 / 2) as u32,
+                    (l.next_btn.1 + l.next_btn.3 / 2) as u32,
+                ),
+                Some(RefPeekAction::NextPage)
+            );
+            assert_eq!(
+                ref_peek_hit_test(
+                    w,
+                    h,
+                    total_pages,
+                    (l.open_btn.0 + l.open_btn.2 / 2) as u32,
+                    (l.open_btn.1 + l.open_btn.3 / 2) as u32,
+                ),
+                Some(RefPeekAction::OpenFullChapter)
+            );
+
+            // Previously card
+            let mut pbuf = GrayBuffer::new(w, h, 255);
+            render_previously_card(
+                &mut pbuf,
+                "Empire of Silence",
+                "Chapter 4: The Scholiast",
+                "He stood beneath the glass archway listening to the distant rain.",
+                42,
+                3,
+                95,
+                None,
+            );
+            let pl = compute_previously_layout(w, h);
+            assert_eq!(previously_hit_test(w, h, 10, 10), Some(PreviouslyAction::Dismiss));
+            assert_eq!(
+                previously_hit_test(
+                    w,
+                    h,
+                    (pl.continue_btn.0 + pl.continue_btn.2 / 2) as u32,
+                    (pl.continue_btn.1 + pl.continue_btn.3 / 2) as u32,
+                ),
+                Some(PreviouslyAction::Continue)
             );
         }
     }

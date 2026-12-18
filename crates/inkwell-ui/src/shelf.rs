@@ -120,6 +120,10 @@ pub struct ShelfState {
     pub battery_percent: u8,
     pub is_charging: bool,
     pub clock_text: String,
+    pub show_hero: bool,
+    pub hero_book_index: Option<usize>,
+    pub hero_chapter_label: Option<String>,
+    pub hero_est_minutes: Option<u32>,
 }
 
 impl Default for ShelfState {
@@ -135,6 +139,10 @@ impl Default for ShelfState {
             battery_percent: 100,
             is_charging: false,
             clock_text: String::new(),
+            show_hero: false,
+            hero_book_index: None,
+            hero_chapter_label: None,
+            hero_est_minutes: None,
         }
     }
 }
@@ -205,19 +213,51 @@ struct ShelfLayout {
     prev_btn: (i32, i32, i32, i32),
     next_btn: (i32, i32, i32, i32),
     last_read_btn: (i32, i32, i32, i32),
+    hero_rect: Option<(i32, i32, i32, i32)>,
 }
 
+#[inline]
+fn hero_visible(state: &ShelfState, books_len: usize) -> bool {
+    state.show_hero
+        && state.page == 0
+        && matches!(state.filter, ShelfFilter::All)
+        && state.search_query.is_empty()
+        && state.hero_book_index.is_some_and(|i| i < books_len)
+}
+
+#[cfg(test)]
 fn compute_layout(width: u32, height: u32, grid: ShelfGrid, list_rows: usize) -> ShelfLayout {
+    compute_layout_with_hero(width, height, grid, list_rows, false)
+}
+
+fn compute_layout_with_hero(
+    width: u32,
+    height: u32,
+    grid: ShelfGrid,
+    list_rows: usize,
+    show_hero: bool,
+) -> ShelfLayout {
     let w = width as i32;
     let h = height as i32;
     let (cols, rows) = grid.dims_for(width, height);
+
+    let hero_rect = if show_hero {
+        let hero_h = if w > h { 112 } else { 132 };
+        Some((MARGIN_X, TOP_CHROME_H + 14, w - 2 * MARGIN_X, hero_h))
+    } else {
+        None
+    };
 
     // Unified Swiss-grid outer margins: every grid size aligns flush to MARGIN_X on left & right.
     let col_gap = if cols >= 4 { 24 } else { 28 };
     let usable_w = w - 2 * MARGIN_X;
     let slot_w = ((usable_w - (cols as i32 - 1) * col_gap) / cols as i32).max(110);
 
-    let content_h = (h - TOP_CHROME_H - FOOTER_H - 20).max(480);
+    let content_top = match hero_rect {
+        Some((_, hy, _, hh)) => hy + hh + 12,
+        None => TOP_CHROME_H + 10,
+    };
+    let content_h = (h - content_top - FOOTER_H - 10).max(if show_hero { 360 } else { 480 });
     let min_gap = if rows >= 3 { 14 } else { 20 };
     let meta_h = if rows >= 3 {
         72
@@ -227,7 +267,7 @@ fn compute_layout(width: u32, height: u32, grid: ShelfGrid, list_rows: usize) ->
         100
     };
 
-    let max_cover_h = ((content_h - (rows as i32 + 1) * min_gap) / rows as i32 - meta_h).max(120);
+    let max_cover_h = ((content_h - (rows as i32 + 1) * min_gap) / rows as i32 - meta_h).max(100);
     // Lock natural 0.74 portrait cover aspect ratio in every grid mode (portrait & landscape)
     let cw = slot_w.min(((max_cover_h as f32) * COVER_ASPECT).floor() as i32);
     let ch = ((cw as f32) / COVER_ASPECT).round() as i32;
@@ -236,13 +276,16 @@ fn compute_layout(width: u32, height: u32, grid: ShelfGrid, list_rows: usize) ->
 
     let slack_y = (content_h - cell_h * rows as i32).max(0);
     let row_gap = (slack_y / (rows as i32 + 1)).max(min_gap);
-    let grid_top = TOP_CHROME_H + 10 + (slack_y - row_gap * (rows as i32 - 1)) / 2;
+    let grid_top = content_top + (slack_y - row_gap * (rows as i32 - 1)) / 2;
 
     // List view geometry (configurable 6 / 8 / 10 rows per page)
-    let list_top = TOP_CHROME_H + 8;
-    let list_avail_h = (h - FOOTER_H - 24 - list_top).max(400);
+    let list_top = match hero_rect {
+        Some((_, hy, _, hh)) => hy + hh + 12,
+        None => TOP_CHROME_H + 8,
+    };
+    let list_avail_h = (h - FOOTER_H - 24 - list_top).max(if show_hero { 280 } else { 400 });
     let list_rows_clamped = list_rows.clamp(4, 12) as i32;
-    let list_row_h = (list_avail_h / list_rows_clamped).max(68);
+    let list_row_h = (list_avail_h / list_rows_clamped).max(if show_hero { 52 } else { 68 });
 
     // Airy header: back pill on left + circular icon pills on right (64x64)
     let icon_sz = 64;
@@ -312,6 +355,7 @@ fn compute_layout(width: u32, height: u32, grid: ShelfGrid, list_rows: usize) ->
         prev_btn,
         next_btn,
         last_read_btn,
+        hero_rect,
     }
 }
 
@@ -385,7 +429,8 @@ pub fn render_shelf(
     buf.fill(255);
     let w = buf.width as i32;
     let h = buf.height as i32;
-    let layout = compute_layout(buf.width, buf.height, state.grid, state.list_rows);
+    let show_hero = hero_visible(state, books.len());
+    let layout = compute_layout_with_hero(buf.width, buf.height, state.grid, state.list_rows, show_hero);
 
     // --- Airy Header (no grid walls!) ---
     // Live clock + battery indicator tucked cleanly to the left of Stats pill
@@ -567,6 +612,15 @@ pub fn render_shelf(
     // Crisp 2px solid black rule below top chrome
     draw_hline(buf, MARGIN_X, TOP_CHROME_H - 2, w - 2 * MARGIN_X, 2, crate::theme::BORDER);
 
+    // Optional "Currently Reading" hero card below top chrome
+    if show_hero {
+        if let (Some(hr), Some(hero_idx)) = (layout.hero_rect, state.hero_book_index) {
+            if let Some(hero_book) = books.get(hero_idx) {
+                render_hero_card(buf, hr, hero_book, state, font);
+            }
+        }
+    }
+
     // --- Empty state ---
     if books.is_empty() {
         draw_ui_text_centered(
@@ -630,7 +684,12 @@ pub fn render_shelf(
 
                 // Right-aligned Series Stack pill or progress badge + rating
                 let stack_pill = if is_stack {
-                    let label = format!("{} books ›", book.stack_count);
+                    let label = if book.stack_finished_count > 0 {
+                        let done = book.stack_finished_count.min(book.stack_count);
+                        format!("{done}/{} read ›", book.stack_count)
+                    } else {
+                        format!("{} books ›", book.stack_count)
+                    };
                     let pw = (measure_ui_text(font, &label, 18.0) + 28).max(118);
                     Some((label, pw))
                 } else {
@@ -685,17 +744,38 @@ pub fn render_shelf(
                 let text_x = tx + thumb_w + 22;
                 let text_max_w = (rw - (text_x - rx) - right_reserve).max(140);
 
-                // Title (single clean bold line) + Author / Series subtitle
-                draw_ui_text_bold(
+                // Title (single clean bold line, with inline UP NEXT badge when flagged) + Author / Series subtitle
+                let show_up_next = !is_stack && book.is_up_next;
+                let up_next_w = if show_up_next {
+                    (measure_ui_text_bold(font, "UP NEXT", 13.0) + 18).max(74)
+                } else {
+                    0
+                };
+                let up_next_gap = if show_up_next { 12 } else { 0 };
+                let title_max_w = (text_max_w - up_next_w - up_next_gap).max(80);
+                let title_y = ry + rh / 2 - 28;
+                let drawn_title_w = draw_ui_text_bold(
                     buf,
                     font,
                     row_title,
                     text_x,
-                    ry + rh / 2 - 28,
+                    title_y,
                     24.0,
                     crate::theme::INK,
-                    Some(text_max_w),
+                    Some(title_max_w),
                 );
+                if show_up_next {
+                    let badge_x = text_x + drawn_title_w.min(title_max_w) + up_next_gap;
+                    let badge_y = title_y + 1;
+                    crate::theme::draw_badge(
+                        buf,
+                        (badge_x, badge_y, up_next_w, 24),
+                        "UP NEXT",
+                        13.0,
+                        true,
+                        font,
+                    );
+                }
                 let sub = if is_stack {
                     author
                 } else {
@@ -837,14 +917,32 @@ pub fn render_shelf(
                 draw_hardcover_spine_crease(buf, cx, cy, cw, ch);
                 stroke_rect(buf, cx, cy, cw, ch, 2, crate::theme::BORDER);
 
-                // Series Stack bottom-right solid black badge ("N books")
+                // Series Stack bottom-right solid black badge ("N books" or "F/N read")
+                // + crisp 4px completion bar along the bottom edge of the stacked cover
                 if is_stack {
-                    let badge_text = format!("{} books", book.stack_count);
+                    let has_finished = book.stack_finished_count > 0;
+                    let done = book.stack_finished_count.min(book.stack_count);
+                    if has_finished {
+                        let bar_x = cx + 2;
+                        let bar_w = (cw - 4).max(1);
+                        let bar_y = cy + ch - 6;
+                        let frac = (done as f32) / (book.stack_count.max(1) as f32);
+                        let fill_w = ((bar_w as f32) * frac).round().clamp(4.0, bar_w as f32) as i32;
+                        fill_rect(buf, bar_x, bar_y - 1, bar_w, 5, crate::theme::BG);
+                        draw_hline(buf, bar_x, bar_y - 1, bar_w, 1, crate::theme::BORDER);
+                        fill_rect(buf, bar_x, bar_y, fill_w, 4, crate::theme::INK);
+                    }
+
+                    let badge_text = if has_finished {
+                        format!("{done}/{} read", book.stack_count)
+                    } else {
+                        format!("{} books", book.stack_count)
+                    };
                     let badge_tw = measure_ui_text(font, &badge_text, 14.0);
                     let badge_w = (badge_tw + 18).clamp(58, (cw - 16).max(58));
                     let badge_h = 24;
                     let badge_x = cx + cw - badge_w - 8;
-                    let badge_y = cy + ch - badge_h - 8;
+                    let badge_y = cy + ch - badge_h - if has_finished { 12 } else { 8 };
                     fill_rounded_rect(
                         buf,
                         badge_x as f32,
@@ -873,6 +971,44 @@ pub fn render_shelf(
                         14.0,
                         crate::theme::BG,
                         Some(badge_w - 8),
+                    );
+                } else if book.is_up_next {
+                    // High-contrast monochrome "UP NEXT" pill badge on top-left of cover
+                    let up_label = "UP NEXT";
+                    let up_sz = if dense { 12.0 } else { 13.0 };
+                    let up_tw = measure_ui_text_bold(font, up_label, up_sz);
+                    let up_w = (up_tw + 16).clamp(64, (cw - 16).max(64));
+                    let up_h = if dense { 22 } else { 24 };
+                    let up_x = cx + 8;
+                    let up_y = cy + 8;
+                    fill_rounded_rect(
+                        buf,
+                        up_x as f32,
+                        up_y as f32,
+                        up_w as f32,
+                        up_h as f32,
+                        crate::theme::RADIUS_BADGE,
+                        crate::theme::INK,
+                    );
+                    stroke_rounded_rect(
+                        buf,
+                        up_x as f32,
+                        up_y as f32,
+                        up_w as f32,
+                        up_h as f32,
+                        crate::theme::RADIUS_BADGE,
+                        1.5,
+                        crate::theme::BG,
+                    );
+                    draw_ui_text_centered_bold(
+                        buf,
+                        font,
+                        up_label,
+                        up_x + up_w / 2,
+                        up_y + (up_h - up_sz as i32) / 2,
+                        up_sz,
+                        crate::theme::BG,
+                        Some(up_w - 8),
                     );
                 }
 
@@ -956,6 +1092,145 @@ pub fn render_shelf(
     }
 
     render_footer(buf, &layout, page, total_pages, last_read, font);
+}
+
+fn render_hero_card(
+    buf: &mut GrayBuffer,
+    rect: (i32, i32, i32, i32),
+    book: &BookEntry,
+    state: &ShelfState,
+    font: Option<&UiFont>,
+) {
+    let (hx, hy, hw, hh) = rect;
+    fill_rounded_rect(
+        buf,
+        hx as f32,
+        hy as f32,
+        hw as f32,
+        hh as f32,
+        crate::theme::RADIUS_CARD,
+        crate::theme::BG,
+    );
+    stroke_rounded_rect(
+        buf,
+        hx as f32,
+        hy as f32,
+        hw as f32,
+        hh as f32,
+        crate::theme::RADIUS_CARD,
+        crate::theme::BORDER_W,
+        crate::theme::BORDER,
+    );
+
+    let pad_y = 14;
+    let pad_x = 18;
+    let thumb_h = (hh - 2 * pad_y).max(60);
+    let thumb_w = ((thumb_h as f32) * COVER_ASPECT).round() as i32;
+    let tx = hx + pad_x;
+    let ty = hy + (hh - thumb_h) / 2;
+
+    let drew = book
+        .cover_bytes
+        .as_deref()
+        .map(|b| draw_cover_image(buf, b, tx, ty, thumb_w, thumb_h))
+        .unwrap_or(false);
+    if !drew {
+        fill_rect(buf, tx, ty, thumb_w, thumb_h, crate::theme::BG);
+    }
+    draw_hardcover_spine_crease(buf, tx, ty, thumb_w, thumb_h);
+    stroke_rect(buf, tx, ty, thumb_w, thumb_h, 2, crate::theme::BORDER);
+
+    let btn_w = 148;
+    let btn_h = 46;
+    let btn_x = hx + hw - pad_x - btn_w;
+    let btn_y = hy + (hh - btn_h) / 2;
+    crate::theme::draw_button(
+        buf,
+        (btn_x, btn_y, btn_w, btn_h),
+        "Continue",
+        19.0,
+        true,
+        true,
+        font,
+    );
+
+    let text_x = tx + thumb_w + 22;
+    let text_max_w = (btn_x - text_x - 24).max(120);
+    let compact = hh <= 116;
+
+    draw_ui_text_bold(
+        buf,
+        font,
+        "CURRENTLY READING",
+        text_x,
+        hy + if compact { 14 } else { 18 },
+        13.0,
+        crate::theme::INK_MUTED,
+        Some(text_max_w),
+    );
+
+    let title = clean_display_title(&book.title);
+    draw_ui_text_bold(
+        buf,
+        font,
+        title,
+        text_x,
+        hy + if compact { 34 } else { 42 },
+        if compact { 21.0 } else { 23.0 },
+        crate::theme::INK,
+        Some(text_max_w),
+    );
+
+    let author = normalize_author(&book.author);
+    let mut parts = vec![author];
+    if let Some(ch) = state
+        .hero_chapter_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(ch.to_string());
+    }
+    if book.finished {
+        parts.push("Finished".to_string());
+    } else if book.progress_percent > 0 {
+        parts.push(format!("{}%", book.progress_percent.min(100)));
+    }
+    if let Some(mins) = state.hero_est_minutes.filter(|&m| m > 0) {
+        if mins >= 60 {
+            parts.push(format!("~{}h {}m left", mins / 60, mins % 60));
+        } else {
+            parts.push(format!("~{mins} min left"));
+        }
+    }
+    let meta_line = parts.join(" · ");
+    draw_ui_text(
+        buf,
+        font,
+        &meta_line,
+        text_x,
+        hy + if compact { 62 } else { 74 },
+        16.0,
+        crate::theme::INK_MUTED,
+        Some(text_max_w),
+    );
+
+    // Crisp 4px monochrome progress bar
+    let bar_y = hy + hh - if compact { 20 } else { 24 };
+    draw_hline(buf, text_x, bar_y + 1, text_max_w, 1, crate::theme::BORDER);
+    let frac = if book.finished {
+        1.0
+    } else if book.progress_percent > 0 {
+        (book.progress_percent.min(100) as f32) / 100.0
+    } else if book.last_chapter > 0 || book.last_page > 0 {
+        0.04
+    } else {
+        0.0
+    };
+    if frac > 0.0 {
+        let filled_w = ((text_max_w as f32) * frac).round().clamp(6.0, text_max_w as f32) as i32;
+        fill_rect(buf, text_x, bar_y, filled_w, 4, crate::theme::INK);
+    }
 }
 
 fn draw_filter_tab(
@@ -1068,9 +1343,19 @@ fn hit_test_with_rect(
     x: u32,
     y: u32,
 ) -> Option<(ShelfAction, Option<Rect>)> {
-    let layout = compute_layout(width, height, state.grid, state.list_rows);
+    let show_hero = hero_visible(state, books_len);
+    let layout = compute_layout_with_hero(width, height, state.grid, state.list_rows, show_hero);
     let ix = x as i32;
     let iy = y as i32;
+
+    if let Some(hr) = layout.hero_rect {
+        if in_rect(hr, ix, iy) {
+            return Some((
+                ShelfAction::ResumeLastBook,
+                clamp_rect(hr, width, height),
+            ));
+        }
+    }
 
     if has_last_read && in_rect(layout.last_read_btn, ix, iy) {
         return Some((
@@ -1380,6 +1665,8 @@ mod tests {
             last_chapter: 1,
             last_page: 2,
             stack_count,
+            stack_finished_count: 0,
+            is_up_next: false,
             progress_percent: 42,
             finished: false,
             total_seconds_read: 3600,
@@ -1479,5 +1766,88 @@ mod tests {
                 .any(|px| list_buf.pixels[(py * DEFAULT_WIDTH + px) as usize] < 255)
         });
         assert!(has_list_outline, "list view community rating should draw outlined star");
+    }
+
+    #[test]
+    fn render_series_stack_completion_and_up_next_badges() {
+        use inkwell_core::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
+
+        let mut stack_book = sample_book("stack_prog", 0, None, 9);
+        stack_book.stack_finished_count = 4;
+
+        let mut up_next_book = sample_book("up_next", 0, None, 1);
+        up_next_book.is_up_next = true;
+        up_next_book.progress_percent = 0;
+
+        let books = vec![stack_book, up_next_book];
+
+        // Grid view: verify 4px completion bar on slot 0 and UP NEXT badge on slot 1
+        let mut grid_state = ShelfState::default();
+        grid_state.view_mode = ShelfViewMode::Grid;
+        let mut grid_buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_shelf(&mut grid_buf, &books, &grid_state, None, false, None);
+
+        let layout = compute_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT, grid_state.grid, grid_state.list_rows);
+        let (sx0, sy0, sw0, _) = card_rect(&layout, DEFAULT_WIDTH as i32, 0);
+        let cx0 = sx0 + (sw0 - layout.cover_w) / 2;
+        let bar_y = (sy0 + layout.cover_h - 4) as u32;
+        // Left side of 4/9 completion bar is inked black (0); far right remains paper white (255)
+        assert_eq!(grid_buf.pixels[(bar_y * DEFAULT_WIDTH + (cx0 + 6) as u32) as usize], 0);
+        assert_eq!(
+            grid_buf.pixels[(bar_y * DEFAULT_WIDTH + (cx0 + layout.cover_w - 6) as u32) as usize],
+            255
+        );
+
+        let (sx1, sy1, sw1, _) = card_rect(&layout, DEFAULT_WIDTH as i32, 1);
+        let cx1 = sx1 + (sw1 - layout.cover_w) / 2;
+        // Top-left of slot 1 cover has solid black UP NEXT pill
+        assert_eq!(
+            grid_buf.pixels[((sy1 + 12) as u32 * DEFAULT_WIDTH + (cx1 + 12) as u32) as usize],
+            0
+        );
+
+        // List view: renders cleanly with both stack completion label and inline UP NEXT badge
+        let mut list_state = ShelfState::default();
+        list_state.view_mode = ShelfViewMode::List;
+        let mut list_buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_shelf(&mut list_buf, &books, &list_state, None, false, None);
+        assert!(list_buf.pixels.iter().any(|&p| p == 0));
+    }
+
+    #[test]
+    fn currently_reading_hero_card_shifts_content_and_emits_resume() {
+        use inkwell_core::{DEFAULT_HEIGHT, DEFAULT_WIDTH};
+
+        let books = vec![sample_book("hero", 4, Some(4.4), 1), sample_book("b2", 0, None, 1)];
+        let mut state = ShelfState::default();
+        state.show_hero = true;
+        state.hero_book_index = Some(0);
+        state.hero_chapter_label = Some("Ch. 7".into());
+        state.hero_est_minutes = Some(42);
+
+        for &(w, h) in &[(DEFAULT_WIDTH, DEFAULT_HEIGHT), (1448, 1072)] {
+            let mut buf = GrayBuffer::new(w, h, 255);
+            render_shelf(&mut buf, &books, &state, None, false, None);
+            let l = compute_layout_with_hero(w, h, state.grid, state.list_rows, true);
+            let hr = l.hero_rect.expect("hero_rect should be present");
+            assert!(hr.1 + hr.3 <= l.grid_top, "hero must not overlap grid");
+            assert!(hr.1 + hr.3 <= l.list_top, "hero must not overlap list");
+            assert_eq!(
+                hit_test(
+                    w,
+                    h,
+                    books.len(),
+                    &state,
+                    false,
+                    (hr.0 + hr.2 / 2) as u32,
+                    (hr.1 + hr.3 / 2) as u32,
+                ),
+                Some(ShelfAction::ResumeLastBook)
+            );
+        }
+
+        // Hidden on page > 0
+        state.page = 1;
+        assert!(!hero_visible(&state, books.len()));
     }
 }

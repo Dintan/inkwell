@@ -1,8 +1,9 @@
 //! Modern Editorial Monograph Table of Contents & Bookmarks Drawer.
 
 use crate::draw::{
-    clamp_rect, draw_hline, draw_ui_text, draw_ui_text_bold, draw_ui_text_centered,
-    draw_ui_text_right, fill_rect, UiFont,
+    clamp_rect, draw_hline, draw_star_icon, draw_ui_text, draw_ui_text_bold,
+    draw_ui_text_centered, draw_ui_text_centered_bold, draw_ui_text_right, fill_rect,
+    wrap_ui_text, UiFont,
 };
 use inkwell_core::{GrayBuffer, Rect};
 
@@ -32,13 +33,36 @@ pub struct BookmarkRow {
     pub label: String,
 }
 
-/// Interactive actions emitted by tapping the TOC / Bookmarks drawer.
+/// A single highlight/note entry in the unified Notebook tab of the TOC drawer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HighlightRow {
+    pub chapter_index: usize,
+    pub page_index: usize,
+    pub text: String,
+    pub note: Option<String>,
+}
+
+/// Active tab in the Table of Contents / Notebook / References drawer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TocTab {
+    #[default]
+    Chapters,
+    Bookmarks,
+    Refs,
+}
+
+/// Interactive actions emitted by tapping the TOC / Notebook / Refs drawer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TocAction {
     SelectChapter(usize),
     SelectBookmark(usize, usize),
-    /// Switch between Chapters (`false`) and Bookmarks (`true`) tabs.
+    SelectHighlight(usize),
+    DeleteHighlight(usize),
+    SelectRef(usize),
+    /// Switch between Chapters (`false`) and Notebook/Bookmarks (`true`) tabs.
     SwitchTab(bool),
+    /// Switch between Chapters, Notebook/Bookmarks, and Refs tabs.
+    SwitchTabMode(TocTab),
     PrevPage,
     NextPage,
     Close,
@@ -49,6 +73,7 @@ struct TocLayout {
     top: i32,
     tab_chapters: (i32, i32, i32, i32),
     tab_bookmarks: (i32, i32, i32, i32),
+    tab_refs: Option<(i32, i32, i32, i32)>,
     close_btn: (i32, i32, i32, i32),
     rows_top: i32,
     rows_bottom: i32,
@@ -57,7 +82,7 @@ struct TocLayout {
     next_btn: (i32, i32, i32, i32),
 }
 
-fn compute_layout(width: u32, height: u32) -> TocLayout {
+fn compute_layout_ex(width: u32, height: u32, has_refs: bool) -> TocLayout {
     let w = width as i32;
     let h = height as i32;
 
@@ -69,10 +94,21 @@ fn compute_layout(width: u32, height: u32) -> TocLayout {
     let header_y = top + TOP_BORDER_H;
     let close_btn = (w - PAD_X - CLOSE_BTN_W, header_y + 4, CLOSE_BTN_W, CLOSE_BTN_W);
 
-    // Underlined editorial tabs: Contents | Bookmarks along left side of header
-    let tab_w = ((w - CLOSE_BTN_W - 2 * PAD_X - 180) / 2).clamp(150, 210);
-    let tab_chapters = (PAD_X, header_y, tab_w, HEADER_RAIL_H);
-    let tab_bookmarks = (PAD_X + tab_w + 16, header_y, tab_w, HEADER_RAIL_H);
+    // Underlined editorial tabs: Contents | Bookmarks | (optional Refs) along left side of header
+    let (tab_chapters, tab_bookmarks, tab_refs) = if has_refs {
+        let ch_w = 154;
+        let bm_w = 172;
+        let rf_w = 104;
+        let tc = (PAD_X, header_y, ch_w, HEADER_RAIL_H);
+        let tb = (tc.0 + tc.2 + 16, header_y, bm_w, HEADER_RAIL_H);
+        let tr = (tb.0 + tb.2 + 16, header_y, rf_w, HEADER_RAIL_H);
+        (tc, tb, Some(tr))
+    } else {
+        let tab_w = ((w - CLOSE_BTN_W - 2 * PAD_X - 180) / 2).clamp(150, 210);
+        let tc = (PAD_X, header_y, tab_w, HEADER_RAIL_H);
+        let tb = (PAD_X + tab_w + 16, header_y, tab_w, HEADER_RAIL_H);
+        (tc, tb, None)
+    };
 
     // Subtle inset hairline below header
     let rows_top = header_y + HEADER_RAIL_H + 6;
@@ -90,6 +126,7 @@ fn compute_layout(width: u32, height: u32) -> TocLayout {
         top,
         tab_chapters,
         tab_bookmarks,
+        tab_refs,
         close_btn,
         rows_top,
         rows_bottom,
@@ -131,7 +168,7 @@ fn render_drawer_header(
     buf: &mut GrayBuffer,
     font: Option<&UiFont>,
     l: &TocLayout,
-    bookmarks_active: bool,
+    active_tab: TocTab,
     item_count: usize,
 ) {
     let w = buf.width as i32;
@@ -139,31 +176,49 @@ fn render_drawer_header(
     // Pure-white E-Ink sheet with crisp 2px solid black top rule
     crate::theme::draw_sheet_frame(buf, l.top);
 
-    // High-contrast underlined tabs: Contents | Bookmarks
+    // High-contrast underlined tabs: Contents | Bookmarks | (optional Refs)
     let (ch_x, ch_y, ch_w, ch_h) = l.tab_chapters;
     let (bm_x, _bm_y, bm_w, _bm_h) = l.tab_bookmarks;
     let tab_text_y = ch_y + (ch_h - 24) / 2;
     let underline_y = l.rows_top - 4;
 
-    if !bookmarks_active {
+    if active_tab == TocTab::Chapters {
         draw_ui_text_bold(buf, font, "Contents", ch_x, tab_text_y, 25.0, crate::theme::INK, Some(ch_w));
         let active_w = crate::draw::measure_ui_text_bold(font, "Contents", 25.0).min(ch_w);
         fill_rect(buf, ch_x, underline_y, active_w, 4, crate::theme::INK);
-        draw_ui_text(buf, font, "Bookmarks", bm_x, tab_text_y, 25.0, crate::theme::INK_MUTED, Some(bm_w));
     } else {
         draw_ui_text(buf, font, "Contents", ch_x, tab_text_y, 25.0, crate::theme::INK_MUTED, Some(ch_w));
-        draw_ui_text_bold(buf, font, "Bookmarks", bm_x, tab_text_y, 25.0, crate::theme::INK, Some(bm_w));
-        let active_w = crate::draw::measure_ui_text_bold(font, "Bookmarks", 25.0).min(bm_w);
+    }
+
+    if active_tab == TocTab::Bookmarks {
+        draw_ui_text_bold(buf, font, "Notebook", bm_x, tab_text_y, 25.0, crate::theme::INK, Some(bm_w));
+        let active_w = crate::draw::measure_ui_text_bold(font, "Notebook", 25.0).min(bm_w);
         fill_rect(buf, bm_x, underline_y, active_w, 4, crate::theme::INK);
+    } else {
+        draw_ui_text(buf, font, "Notebook", bm_x, tab_text_y, 25.0, crate::theme::INK_MUTED, Some(bm_w));
+    }
+
+    if let Some((rf_x, _rf_y, rf_w, _rf_h)) = l.tab_refs {
+        if active_tab == TocTab::Refs {
+            draw_ui_text_bold(buf, font, "Refs", rf_x, tab_text_y, 25.0, crate::theme::INK, Some(rf_w));
+            let active_w = crate::draw::measure_ui_text_bold(font, "Refs", 25.0).min(rf_w);
+            fill_rect(buf, rf_x, underline_y, active_w, 4, crate::theme::INK);
+        } else {
+            draw_ui_text(buf, font, "Refs", rf_x, tab_text_y, 25.0, crate::theme::INK_MUTED, Some(rf_w));
+        }
     }
 
     let hdr_text_y = ch_y + (ch_h - 19) / 2;
-    let noun = if bookmarks_active {
-        if item_count == 1 { "bookmark" } else { "bookmarks" }
-    } else if item_count == 1 {
-        "chapter"
-    } else {
-        "chapters"
+    let noun = match active_tab {
+        TocTab::Bookmarks => {
+            if item_count == 1 { "entry" } else { "entries" }
+        }
+        TocTab::Refs => {
+            if item_count == 1 { "ref" } else { "refs" }
+        }
+        TocTab::Chapters => {
+            if item_count == 1 { "chapter" } else { "chapters" }
+        }
     };
     let items_label = format!("{} {}", item_count, noun);
     draw_ui_text_right(
@@ -214,12 +269,67 @@ pub fn render_toc_sheet(
     current_chapter: usize,
     toc_page: usize,
 ) {
+    render_toc_sheet_ex(buf, font, rows, current_chapter, toc_page, false);
+}
+
+/// Extended Table of Contents drawer renderer that optionally shows the 3rd `Refs` tab in the header.
+pub fn render_toc_sheet_ex(
+    buf: &mut GrayBuffer,
+    font: Option<&UiFont>,
+    rows: &[TocRow],
+    current_chapter: usize,
+    toc_page: usize,
+    has_refs: bool,
+) {
+    render_toc_rows_sheet(
+        buf,
+        font,
+        rows,
+        current_chapter,
+        toc_page,
+        TocTab::Chapters,
+        has_refs,
+        "No table of contents",
+    );
+}
+
+/// Render the References (Maps / Glossary / Dramatis Personae / Appendix) tab of the TOC drawer.
+pub fn render_refs_sheet(
+    buf: &mut GrayBuffer,
+    font: Option<&UiFont>,
+    refs: &[TocRow],
+    current_chapter: usize,
+    toc_page: usize,
+) {
+    render_toc_rows_sheet(
+        buf,
+        font,
+        refs,
+        current_chapter,
+        toc_page,
+        TocTab::Refs,
+        true,
+        "No references",
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_toc_rows_sheet(
+    buf: &mut GrayBuffer,
+    font: Option<&UiFont>,
+    rows: &[TocRow],
+    current_chapter: usize,
+    toc_page: usize,
+    active_tab: TocTab,
+    has_refs: bool,
+    empty_label: &str,
+) {
     let w = buf.width as i32;
-    let l = compute_layout(buf.width, buf.height);
+    let l = compute_layout_ex(buf.width, buf.height, has_refs);
 
-    render_drawer_header(buf, font, &l, false, rows.len());
+    render_drawer_header(buf, font, &l, active_tab, rows.len());
 
-    // --- Chapter Rows (12 slots separated by 1px black horizontal hairlines) ---
+    // --- Chapter / Ref Rows (12 slots separated by 1px black horizontal hairlines) ---
     let total_pages = rows.len().div_ceil(TOC_ROWS_PER_PAGE).max(1);
     let page = toc_page.min(total_pages - 1);
     let start = page * TOC_ROWS_PER_PAGE;
@@ -230,7 +340,7 @@ pub fn render_toc_sheet(
         draw_ui_text_centered(
             buf,
             font,
-            "No table of contents",
+            empty_label,
             w / 2,
             mid_y,
             22.0,
@@ -333,10 +443,21 @@ pub fn render_bookmarks_sheet(
     bookmarks: &[BookmarkRow],
     toc_page: usize,
 ) {
-    let w = buf.width as i32;
-    let l = compute_layout(buf.width, buf.height);
+    render_bookmarks_sheet_ex(buf, font, bookmarks, toc_page, false);
+}
 
-    render_drawer_header(buf, font, &l, true, bookmarks.len());
+/// Extended Bookmarks tab renderer that optionally shows the 3rd `Refs` tab in the header.
+pub fn render_bookmarks_sheet_ex(
+    buf: &mut GrayBuffer,
+    font: Option<&UiFont>,
+    bookmarks: &[BookmarkRow],
+    toc_page: usize,
+    has_refs: bool,
+) {
+    let w = buf.width as i32;
+    let l = compute_layout_ex(buf.width, buf.height, has_refs);
+
+    render_drawer_header(buf, font, &l, TocTab::Bookmarks, bookmarks.len());
 
     let total_pages = bookmarks.len().div_ceil(TOC_ROWS_PER_PAGE).max(1);
     let page = toc_page.min(total_pages - 1);
@@ -398,6 +519,41 @@ pub fn render_bookmarks_sheet(
     render_drawer_footer(buf, font, &l, page, total_pages);
 }
 
+fn hit_test_header_tabs(
+    l: &TocLayout,
+    buf_w: u32,
+    buf_h: u32,
+    ix: i32,
+    iy: i32,
+    has_refs: bool,
+) -> Option<(TocAction, Option<Rect>)> {
+    if in_rect(l.tab_chapters, ix, iy) {
+        let act = if has_refs {
+            TocAction::SwitchTabMode(TocTab::Chapters)
+        } else {
+            TocAction::SwitchTab(false)
+        };
+        return Some((act, clamp_rect(l.tab_chapters, buf_w, buf_h)));
+    }
+    if in_rect(l.tab_bookmarks, ix, iy) {
+        let act = if has_refs {
+            TocAction::SwitchTabMode(TocTab::Bookmarks)
+        } else {
+            TocAction::SwitchTab(true)
+        };
+        return Some((act, clamp_rect(l.tab_bookmarks, buf_w, buf_h)));
+    }
+    if let Some(tr) = l.tab_refs {
+        if in_rect(tr, ix, iy) {
+            return Some((
+                TocAction::SwitchTabMode(TocTab::Refs),
+                clamp_rect(tr, buf_w, buf_h),
+            ));
+        }
+    }
+    None
+}
+
 fn hit_test_with_rect(
     buf_w: u32,
     buf_h: u32,
@@ -405,8 +561,9 @@ fn hit_test_with_rect(
     y: u32,
     rows: &[TocRow],
     toc_page: usize,
+    has_refs: bool,
 ) -> Option<(TocAction, Option<Rect>)> {
-    let l = compute_layout(buf_w, buf_h);
+    let l = compute_layout_ex(buf_w, buf_h, has_refs);
     let ix = x as i32;
     let iy = y as i32;
 
@@ -417,17 +574,8 @@ fn hit_test_with_rect(
     if in_rect(l.close_btn, ix, iy) {
         return Some((TocAction::Close, clamp_rect(l.close_btn, buf_w, buf_h)));
     }
-    if in_rect(l.tab_chapters, ix, iy) {
-        return Some((
-            TocAction::SwitchTab(false),
-            clamp_rect(l.tab_chapters, buf_w, buf_h),
-        ));
-    }
-    if in_rect(l.tab_bookmarks, ix, iy) {
-        return Some((
-            TocAction::SwitchTab(true),
-            clamp_rect(l.tab_bookmarks, buf_w, buf_h),
-        ));
+    if let Some(tab_hit) = hit_test_header_tabs(&l, buf_w, buf_h, ix, iy, has_refs) {
+        return Some(tab_hit);
     }
 
     let total_pages = rows.len().div_ceil(TOC_ROWS_PER_PAGE).max(1);
@@ -470,7 +618,20 @@ pub fn hit_test(
     rows: &[TocRow],
     toc_page: usize,
 ) -> Option<TocAction> {
-    hit_test_with_rect(buf_w, buf_h, x, y, rows, toc_page).map(|(a, _)| a)
+    hit_test_ex(buf_w, buf_h, x, y, rows, toc_page, false)
+}
+
+/// Extended hit-test on the Table of Contents drawer with optional `Refs` header tab.
+pub fn hit_test_ex(
+    buf_w: u32,
+    buf_h: u32,
+    x: u32,
+    y: u32,
+    rows: &[TocRow],
+    toc_page: usize,
+    has_refs: bool,
+) -> Option<TocAction> {
+    hit_test_with_rect(buf_w, buf_h, x, y, rows, toc_page, has_refs).map(|(a, _)| a)
 }
 
 /// Return the exact pixel `Rect` of the tapped TOC row, close button, or pagination cell.
@@ -482,7 +643,20 @@ pub fn hit_rect(
     rows: &[TocRow],
     toc_page: usize,
 ) -> Option<Rect> {
-    hit_test_with_rect(buf_w, buf_h, x, y, rows, toc_page).and_then(|(_, r)| r)
+    hit_rect_ex(buf_w, buf_h, x, y, rows, toc_page, false)
+}
+
+/// Extended hit-rect on the Table of Contents drawer with optional `Refs` header tab.
+pub fn hit_rect_ex(
+    buf_w: u32,
+    buf_h: u32,
+    x: u32,
+    y: u32,
+    rows: &[TocRow],
+    toc_page: usize,
+    has_refs: bool,
+) -> Option<Rect> {
+    hit_test_with_rect(buf_w, buf_h, x, y, rows, toc_page, has_refs).and_then(|(_, r)| r)
 }
 
 fn bookmarks_hit_test_with_rect(
@@ -492,8 +666,9 @@ fn bookmarks_hit_test_with_rect(
     y: u32,
     bookmarks: &[BookmarkRow],
     toc_page: usize,
+    has_refs: bool,
 ) -> Option<(TocAction, Option<Rect>)> {
-    let l = compute_layout(buf_w, buf_h);
+    let l = compute_layout_ex(buf_w, buf_h, has_refs);
     let ix = x as i32;
     let iy = y as i32;
 
@@ -503,17 +678,8 @@ fn bookmarks_hit_test_with_rect(
     if in_rect(l.close_btn, ix, iy) {
         return Some((TocAction::Close, clamp_rect(l.close_btn, buf_w, buf_h)));
     }
-    if in_rect(l.tab_chapters, ix, iy) {
-        return Some((
-            TocAction::SwitchTab(false),
-            clamp_rect(l.tab_chapters, buf_w, buf_h),
-        ));
-    }
-    if in_rect(l.tab_bookmarks, ix, iy) {
-        return Some((
-            TocAction::SwitchTab(true),
-            clamp_rect(l.tab_bookmarks, buf_w, buf_h),
-        ));
+    if let Some(tab_hit) = hit_test_header_tabs(&l, buf_w, buf_h, ix, iy, has_refs) {
+        return Some(tab_hit);
     }
 
     let total_pages = bookmarks.len().div_ceil(TOC_ROWS_PER_PAGE).max(1);
@@ -555,7 +721,20 @@ pub fn bookmarks_hit_test(
     bookmarks: &[BookmarkRow],
     toc_page: usize,
 ) -> Option<TocAction> {
-    bookmarks_hit_test_with_rect(buf_w, buf_h, x, y, bookmarks, toc_page).map(|(a, _)| a)
+    bookmarks_hit_test_ex(buf_w, buf_h, x, y, bookmarks, toc_page, false)
+}
+
+/// Extended hit-test on the Bookmarks tab with optional `Refs` header tab.
+pub fn bookmarks_hit_test_ex(
+    buf_w: u32,
+    buf_h: u32,
+    x: u32,
+    y: u32,
+    bookmarks: &[BookmarkRow],
+    toc_page: usize,
+    has_refs: bool,
+) -> Option<TocAction> {
+    bookmarks_hit_test_with_rect(buf_w, buf_h, x, y, bookmarks, toc_page, has_refs).map(|(a, _)| a)
 }
 
 /// Return the exact pixel `Rect` of the tapped Bookmarks row, tab, close button, or pagination cell.
@@ -567,7 +746,419 @@ pub fn bookmarks_hit_rect(
     bookmarks: &[BookmarkRow],
     toc_page: usize,
 ) -> Option<Rect> {
-    bookmarks_hit_test_with_rect(buf_w, buf_h, x, y, bookmarks, toc_page).and_then(|(_, r)| r)
+    bookmarks_hit_rect_ex(buf_w, buf_h, x, y, bookmarks, toc_page, false)
+}
+
+/// Extended hit-rect on the Bookmarks tab with optional `Refs` header tab.
+pub fn bookmarks_hit_rect_ex(
+    buf_w: u32,
+    buf_h: u32,
+    x: u32,
+    y: u32,
+    bookmarks: &[BookmarkRow],
+    toc_page: usize,
+    has_refs: bool,
+) -> Option<Rect> {
+    bookmarks_hit_test_with_rect(buf_w, buf_h, x, y, bookmarks, toc_page, has_refs)
+        .and_then(|(_, r)| r)
+}
+
+fn refs_hit_test_with_rect(
+    buf_w: u32,
+    buf_h: u32,
+    x: u32,
+    y: u32,
+    refs: &[TocRow],
+    toc_page: usize,
+) -> Option<(TocAction, Option<Rect>)> {
+    let l = compute_layout_ex(buf_w, buf_h, true);
+    let ix = x as i32;
+    let iy = y as i32;
+
+    if iy < l.top {
+        return Some((TocAction::Close, None));
+    }
+    if in_rect(l.close_btn, ix, iy) {
+        return Some((TocAction::Close, clamp_rect(l.close_btn, buf_w, buf_h)));
+    }
+    if let Some(tab_hit) = hit_test_header_tabs(&l, buf_w, buf_h, ix, iy, true) {
+        return Some(tab_hit);
+    }
+
+    let total_pages = refs.len().div_ceil(TOC_ROWS_PER_PAGE).max(1);
+    let page = toc_page.min(total_pages - 1);
+
+    if total_pages > 1 {
+        if page > 0 && in_rect(l.prev_btn, ix, iy) {
+            return Some((TocAction::PrevPage, clamp_rect(l.prev_btn, buf_w, buf_h)));
+        }
+        if page + 1 < total_pages && in_rect(l.next_btn, ix, iy) {
+            return Some((TocAction::NextPage, clamp_rect(l.next_btn, buf_w, buf_h)));
+        }
+    }
+
+    if iy >= l.rows_top && iy < l.rows_bottom {
+        let start = page * TOC_ROWS_PER_PAGE;
+        let end = (start + TOC_ROWS_PER_PAGE).min(refs.len());
+        for slot in 0..(end - start) {
+            let (ry, rh) = row_bounds(&l, slot);
+            if iy >= ry && iy < ry + rh {
+                return Some((
+                    TocAction::SelectRef(refs[start + slot].chapter_index),
+                    clamp_rect((0, ry, buf_w as i32, rh), buf_w, buf_h),
+                ));
+            }
+        }
+    }
+
+    None
+}
+
+/// Hit-test a tap at `(x, y)` on the Refs tab of the TOC drawer.
+pub fn refs_hit_test(
+    buf_w: u32,
+    buf_h: u32,
+    x: u32,
+    y: u32,
+    refs: &[TocRow],
+    toc_page: usize,
+) -> Option<TocAction> {
+    refs_hit_test_with_rect(buf_w, buf_h, x, y, refs, toc_page).map(|(a, _)| a)
+}
+
+/// Return the exact pixel `Rect` of the tapped Refs row, tab, close button, or pagination cell.
+pub fn refs_hit_rect(
+    buf_w: u32,
+    buf_h: u32,
+    x: u32,
+    y: u32,
+    refs: &[TocRow],
+    toc_page: usize,
+) -> Option<Rect> {
+    refs_hit_test_with_rect(buf_w, buf_h, x, y, refs, toc_page).and_then(|(_, r)| r)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum NotebookItemRef {
+    Bookmark(usize),
+    Highlight(usize),
+}
+
+const NOTEBOOK_DEL_SZ: i32 = 44;
+
+fn paginate_notebook(
+    bookmarks: &[BookmarkRow],
+    highlights: &[HighlightRow],
+    avail_h: i32,
+    landscape: bool,
+) -> Vec<Vec<(NotebookItemRef, i32)>> {
+    let bm_h = if landscape { 62 } else { 68 };
+    let hl_h = if landscape { 104 } else { 112 };
+    let hl_note_h = if landscape { 130 } else { 140 };
+    let max_h = avail_h.max(hl_note_h);
+
+    let mut pages: Vec<Vec<(NotebookItemRef, i32)>> = Vec::new();
+    let mut cur: Vec<(NotebookItemRef, i32)> = Vec::new();
+    let mut used = 0;
+
+    let mut push = |item: NotebookItemRef, h: i32| {
+        if !cur.is_empty() && used + h > max_h {
+            pages.push(std::mem::take(&mut cur));
+            used = 0;
+        }
+        cur.push((item, h));
+        used += h;
+    };
+
+    for i in 0..bookmarks.len() {
+        push(NotebookItemRef::Bookmark(i), bm_h);
+    }
+    for (i, hl) in highlights.iter().enumerate() {
+        let has_note = hl.note.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
+        push(
+            NotebookItemRef::Highlight(i),
+            if has_note { hl_note_h } else { hl_h },
+        );
+    }
+
+    if !cur.is_empty() {
+        pages.push(cur);
+    }
+    pages
+}
+
+#[inline]
+fn highlight_delete_rect(w: i32, ry: i32, rh: i32) -> (i32, i32, i32, i32) {
+    (w - PAD_X - NOTEBOOK_DEL_SZ, ry + (rh - NOTEBOOK_DEL_SZ) / 2, NOTEBOOK_DEL_SZ, NOTEBOOK_DEL_SZ)
+}
+
+/// Render the unified "Notebook" tab containing both saved Bookmarks and Highlights/Notes
+/// cleanly paginated in a single monochrome editorial list.
+pub fn render_notebook_sheet(
+    buf: &mut GrayBuffer,
+    font: Option<&UiFont>,
+    bookmarks: &[BookmarkRow],
+    highlights: &[HighlightRow],
+    toc_page: usize,
+    has_refs: bool,
+) {
+    let w = buf.width as i32;
+    let l = compute_layout_ex(buf.width, buf.height, has_refs);
+    let total_entries = bookmarks.len() + highlights.len();
+
+    render_drawer_header(buf, font, &l, TocTab::Bookmarks, total_entries);
+
+    let avail_h = (l.rows_bottom - l.rows_top).max(120);
+    let landscape = buf.width > buf.height;
+    let pages = paginate_notebook(bookmarks, highlights, avail_h, landscape);
+    let total_pages = pages.len().max(1);
+    let page = toc_page.min(total_pages - 1);
+
+    if total_entries == 0 {
+        let mid_y = (l.rows_top + l.rows_bottom) / 2 - 12;
+        draw_ui_text_centered(
+            buf,
+            font,
+            "No bookmarks or highlights yet",
+            w / 2,
+            mid_y,
+            22.0,
+            crate::theme::INK_MUTED,
+            None,
+        );
+    } else if let Some(items) = pages.get(page) {
+        let mut ry = l.rows_top;
+        for (slot, &(item, rh)) in items.iter().enumerate() {
+            match item {
+                NotebookItemRef::Bookmark(idx) => {
+                    let bm = &bookmarks[idx];
+                    let loc_label =
+                        format!("Ch. {} · p. {}", bm.chapter_index + 1, bm.page_index + 1);
+                    let loc_w = crate::draw::measure_ui_text(font, &loc_label, 18.0);
+                    let star_r = 7.5_f32;
+                    let star_cx = (PAD_X as f32) + star_r + 2.0;
+                    let star_cy = (ry + rh / 2) as f32;
+                    draw_star_icon(buf, star_cx, star_cy, star_r, true, crate::theme::INK);
+
+                    let label_x = PAD_X + 28;
+                    let label_max_w = (w - label_x - loc_w - PAD_X - 24).max(80);
+                    let label_y = ry + (rh - 22) / 2;
+                    draw_ui_text_bold(
+                        buf,
+                        font,
+                        &bm.label,
+                        label_x,
+                        label_y,
+                        21.0,
+                        crate::theme::INK,
+                        Some(label_max_w),
+                    );
+                    draw_ui_text_right(
+                        buf,
+                        font,
+                        &loc_label,
+                        w - PAD_X,
+                        ry + (rh - 18) / 2,
+                        18.0,
+                        crate::theme::INK_MUTED,
+                        None,
+                    );
+                }
+                NotebookItemRef::Highlight(idx) => {
+                    let hl = &highlights[idx];
+                    let del_rect = highlight_delete_rect(w, ry, rh);
+                    // Crisp 4px black vertical accent rule marking a quoted highlight
+                    fill_rect(buf, PAD_X, ry + 14, 4, (rh - 28).max(18), crate::theme::INK);
+
+                    let content_x = PAD_X + 18;
+                    let content_max_w = (del_rect.0 - content_x - 20).max(100);
+                    let loc_label =
+                        format!("Ch. {} · p. {}", hl.chapter_index + 1, hl.page_index + 1);
+
+                    // Quoted text wrapped to 2 lines
+                    let quote = format!("\u{201C}{}\u{201D}", hl.text.trim());
+                    let q_lines = wrap_ui_text(font, &quote, 19.0, content_max_w, 2);
+                    let mut cy = ry + 12;
+                    for line in &q_lines {
+                        draw_ui_text(
+                            buf,
+                            font,
+                            line,
+                            content_x,
+                            cy,
+                            19.0,
+                            crate::theme::INK,
+                            Some(content_max_w),
+                        );
+                        cy += 24;
+                    }
+
+                    // Optional muted note line
+                    if let Some(note) = hl.note.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        draw_ui_text(
+                            buf,
+                            font,
+                            note,
+                            content_x,
+                            cy + 2,
+                            17.0,
+                            crate::theme::INK_MUTED,
+                            Some(content_max_w),
+                        );
+                        cy += 24;
+                    }
+
+                    draw_ui_text(
+                        buf,
+                        font,
+                        &loc_label,
+                        content_x,
+                        (cy + 2).min(ry + rh - 24),
+                        16.0,
+                        crate::theme::INK_MUTED,
+                        Some(content_max_w),
+                    );
+
+                    // Compact bordered `×` delete button on the right
+                    let _ = crate::theme::draw_icon_button_frame(buf, del_rect, false);
+                    draw_ui_text_centered_bold(
+                        buf,
+                        font,
+                        "×",
+                        del_rect.0 + del_rect.2 / 2,
+                        del_rect.1 + (del_rect.3 - 22) / 2,
+                        22.0,
+                        crate::theme::INK,
+                        None,
+                    );
+                }
+            }
+
+            if slot + 1 < items.len() {
+                draw_hline(
+                    buf,
+                    PAD_X,
+                    ry + rh - 1,
+                    w - 2 * PAD_X,
+                    1,
+                    crate::theme::RULE_SUBTLE,
+                );
+            }
+            ry += rh;
+        }
+    }
+
+    render_drawer_footer(buf, font, &l, page, total_pages);
+}
+
+fn notebook_hit_test_with_rect(
+    buf_w: u32,
+    buf_h: u32,
+    x: u32,
+    y: u32,
+    bookmarks: &[BookmarkRow],
+    highlights: &[HighlightRow],
+    toc_page: usize,
+    has_refs: bool,
+) -> Option<(TocAction, Option<Rect>)> {
+    let w = buf_w as i32;
+    let l = compute_layout_ex(buf_w, buf_h, has_refs);
+    let ix = x as i32;
+    let iy = y as i32;
+
+    if iy < l.top {
+        return Some((TocAction::Close, None));
+    }
+    if in_rect(l.close_btn, ix, iy) {
+        return Some((TocAction::Close, clamp_rect(l.close_btn, buf_w, buf_h)));
+    }
+    if let Some(tab_hit) = hit_test_header_tabs(&l, buf_w, buf_h, ix, iy, has_refs) {
+        return Some(tab_hit);
+    }
+
+    let avail_h = (l.rows_bottom - l.rows_top).max(120);
+    let landscape = buf_w > buf_h;
+    let pages = paginate_notebook(bookmarks, highlights, avail_h, landscape);
+    let total_pages = pages.len().max(1);
+    let page = toc_page.min(total_pages - 1);
+
+    if total_pages > 1 {
+        if page > 0 && in_rect(l.prev_btn, ix, iy) {
+            return Some((TocAction::PrevPage, clamp_rect(l.prev_btn, buf_w, buf_h)));
+        }
+        if page + 1 < total_pages && in_rect(l.next_btn, ix, iy) {
+            return Some((TocAction::NextPage, clamp_rect(l.next_btn, buf_w, buf_h)));
+        }
+    }
+
+    if iy >= l.rows_top && iy < l.rows_bottom {
+        if let Some(items) = pages.get(page) {
+            let mut ry = l.rows_top;
+            for &(item, rh) in items {
+                if iy >= ry && iy < ry + rh {
+                    return match item {
+                        NotebookItemRef::Bookmark(idx) => {
+                            let bm = &bookmarks[idx];
+                            Some((
+                                TocAction::SelectBookmark(bm.chapter_index, bm.page_index),
+                                clamp_rect((0, ry, w, rh), buf_w, buf_h),
+                            ))
+                        }
+                        NotebookItemRef::Highlight(idx) => {
+                            let del_rect = highlight_delete_rect(w, ry, rh);
+                            if in_rect(del_rect, ix, iy) {
+                                Some((
+                                    TocAction::DeleteHighlight(idx),
+                                    clamp_rect(del_rect, buf_w, buf_h),
+                                ))
+                            } else {
+                                Some((
+                                    TocAction::SelectHighlight(idx),
+                                    clamp_rect((0, ry, w, rh), buf_w, buf_h),
+                                ))
+                            }
+                        }
+                    };
+                }
+                ry += rh;
+            }
+        }
+    }
+
+    None
+}
+
+/// Hit-test a tap at `(x, y)` on the unified Notebook tab of the TOC drawer.
+#[allow(clippy::too_many_arguments)]
+pub fn notebook_hit_test(
+    buf_w: u32,
+    buf_h: u32,
+    x: u32,
+    y: u32,
+    bookmarks: &[BookmarkRow],
+    highlights: &[HighlightRow],
+    toc_page: usize,
+    has_refs: bool,
+) -> Option<TocAction> {
+    notebook_hit_test_with_rect(buf_w, buf_h, x, y, bookmarks, highlights, toc_page, has_refs)
+        .map(|(a, _)| a)
+}
+
+/// Return the exact pixel `Rect` of the tapped Notebook item, delete button, tab, close, or pagination button.
+#[allow(clippy::too_many_arguments)]
+pub fn notebook_hit_rect(
+    buf_w: u32,
+    buf_h: u32,
+    x: u32,
+    y: u32,
+    bookmarks: &[BookmarkRow],
+    highlights: &[HighlightRow],
+    toc_page: usize,
+    has_refs: bool,
+) -> Option<Rect> {
+    notebook_hit_test_with_rect(buf_w, buf_h, x, y, bookmarks, highlights, toc_page, has_refs)
+        .and_then(|(_, r)| r)
 }
 
 #[cfg(test)]
@@ -600,7 +1191,7 @@ mod tests {
         let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
         render_toc_sheet(&mut buf, None, &rows, 14, 1);
 
-        let l = compute_layout(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        let l = compute_layout_ex(DEFAULT_WIDTH, DEFAULT_HEIGHT, false);
 
         // Close button hit-test
         let close = hit_test(
@@ -701,5 +1292,125 @@ mod tests {
             ),
             Some(TocAction::SelectBookmark(4, 7))
         );
+
+        // 3rd Refs tab rendering and hit-testing
+        let refs = vec![
+            TocRow {
+                label: "Dramatis Personae".into(),
+                chapter_index: 1,
+                start_page: 4,
+            },
+            TocRow {
+                label: "Glossary".into(),
+                chapter_index: 42,
+                start_page: 580,
+            },
+        ];
+        render_toc_sheet_ex(&mut buf, None, &rows, 14, 0, true);
+        render_refs_sheet(&mut buf, None, &refs, 1, 0);
+        let lr = compute_layout_ex(DEFAULT_WIDTH, DEFAULT_HEIGHT, true);
+        let tab_refs = lr.tab_refs.expect("tab_refs should exist when has_refs=true");
+        assert_eq!(
+            hit_test_ex(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                (tab_refs.0 + tab_refs.2 / 2) as u32,
+                (tab_refs.1 + tab_refs.3 / 2) as u32,
+                &rows,
+                0,
+                true,
+            ),
+            Some(TocAction::SwitchTabMode(TocTab::Refs))
+        );
+        let (rry1, rrh1) = row_bounds(&lr, 1);
+        assert_eq!(
+            refs_hit_test(
+                DEFAULT_WIDTH,
+                DEFAULT_HEIGHT,
+                250,
+                (rry1 + rrh1 / 2) as u32,
+                &refs,
+                0,
+            ),
+            Some(TocAction::SelectRef(42))
+        );
+        assert!(refs_hit_rect(
+            DEFAULT_WIDTH,
+            DEFAULT_HEIGHT,
+            250,
+            (rry1 + rrh1 / 2) as u32,
+            &refs,
+            0,
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn notebook_renders_and_hit_tests_bookmarks_and_highlights() {
+        let bms = vec![BookmarkRow {
+            chapter_index: 2,
+            page_index: 5,
+            label: "Prologue clue".into(),
+        }];
+        let hls = vec![
+            HighlightRow {
+                chapter_index: 4,
+                page_index: 11,
+                text: "The towers stood silent beneath the pale northern moon.".into(),
+                note: Some("Foreshadowing".into()),
+            },
+            HighlightRow {
+                chapter_index: 7,
+                page_index: 2,
+                text: "Keep moving until the bell tolls twice.".into(),
+                note: None,
+            },
+        ];
+
+        for &(w, h) in &[(DEFAULT_WIDTH, DEFAULT_HEIGHT), (DEFAULT_HEIGHT, DEFAULT_WIDTH)] {
+            let mut buf = GrayBuffer::new(w, h, 255);
+            render_notebook_sheet(&mut buf, None, &bms, &hls, 0, true);
+
+            let l = compute_layout_ex(w, h, true);
+            let avail_h = (l.rows_bottom - l.rows_top).max(120);
+            let pages = paginate_notebook(&bms, &hls, avail_h, w > h);
+            let bm_h = pages[0][0].1;
+            let hl0_h = pages[0][1].1;
+            let hl0_y = l.rows_top + bm_h;
+
+            assert_eq!(
+                notebook_hit_test(w, h, 200, (l.rows_top + bm_h / 2) as u32, &bms, &hls, 0, true),
+                Some(TocAction::SelectBookmark(2, 5))
+            );
+            assert_eq!(
+                notebook_hit_test(w, h, 200, (hl0_y + hl0_h / 2) as u32, &bms, &hls, 0, true),
+                Some(TocAction::SelectHighlight(0))
+            );
+            let del = highlight_delete_rect(w as i32, hl0_y, hl0_h);
+            assert_eq!(
+                notebook_hit_test(
+                    w,
+                    h,
+                    (del.0 + del.2 / 2) as u32,
+                    (del.1 + del.3 / 2) as u32,
+                    &bms,
+                    &hls,
+                    0,
+                    true,
+                ),
+                Some(TocAction::DeleteHighlight(0))
+            );
+            assert!(notebook_hit_rect(
+                w,
+                h,
+                (del.0 + del.2 / 2) as u32,
+                (del.1 + del.3 / 2) as u32,
+                &bms,
+                &hls,
+                0,
+                true,
+            )
+            .is_some());
+        }
     }
 }

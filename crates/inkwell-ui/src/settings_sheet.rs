@@ -74,6 +74,9 @@ pub enum SettingsAction {
     ToggleUploadServer,
     ToggleBookPaperMode,
     ToggleSeriesStacks,
+    ApplyReadingProfile(u8),
+    CycleTapProfile,
+    CycleFooterMode,
     TriggerSleepCover,
     Close,
 }
@@ -86,9 +89,12 @@ struct SheetLayout {
     tab_type: (i32, i32, i32, i32),
     tab_display: (i32, i32, i32, i32),
     close_btn: (i32, i32, i32, i32),
-    // Type tab rows
-    type_row_y: [i32; 4],
-    type_row_h: [i32; 4],
+    // Type tab rows (0: Profiles, 1: Font, 2: Size|Weight, 3: Spacing|Margins, 4: Justify|Hyphenate)
+    type_row_y: [i32; 5],
+    type_row_h: [i32; 5],
+    profile_daylight: (i32, i32, i32, i32),
+    profile_bedtime: (i32, i32, i32, i32),
+    profile_compact: (i32, i32, i32, i32),
     font_prev: (i32, i32, i32, i32),
     font_next: (i32, i32, i32, i32),
     size_dec: (i32, i32, i32, i32),
@@ -112,13 +118,16 @@ struct SheetLayout {
     rotate_btn: (i32, i32, i32, i32),
     spread_btn: Option<(i32, i32, i32, i32)>,
     wifi_btn: (i32, i32, i32, i32),
+    tap_btn: (i32, i32, i32, i32),
+    footer_btn: (i32, i32, i32, i32),
     sleep_cover_btn: (i32, i32, i32, i32),
 }
 
 fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout {
     let w = width as i32;
     let h = height as i32;
-    let sheet_h = if h < 1200 { 520 } else { SHEET_H };
+    let landscape = h < 1200;
+    let sheet_h = if landscape { 520 } else { SHEET_H };
     let top = (h - sheet_h).max(40);
     let mid_x = w / 2;
 
@@ -142,20 +151,31 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
     let content_top = tab_y + tab_h + 22;
     let content_h = (h - content_top - 18).max(240);
 
-    // --- Tab 1: Typography (4 airy rows, uniform 56px control height) ---
-    let r_base = content_h / 4;
-    let r3_h = content_h - 3 * r_base;
-    let type_row_h = [r_base, r_base, r_base, r3_h];
+    // --- Tab 1: Typography (5 compact rows fitting cleanly inside SHEET_H in Portrait & Landscape) ---
+    let r_base = content_h / 5;
+    let r4_h = content_h - 4 * r_base;
+    let type_row_h = [r_base, r_base, r_base, r_base, r4_h];
     let type_row_y = [
         content_top,
         content_top + r_base,
         content_top + 2 * r_base,
         content_top + 3 * r_base,
+        content_top + 4 * r_base,
     ];
 
-    let ctrl_h = 56;
+    let ctrl_h = if landscape { 50 } else { 54 };
+
+    // Row 0: Reading Profiles (Daylight | Bedtime | Compact)
+    let p_y = type_row_y[0] + (type_row_h[0] - ctrl_h) / 2;
+    let prof_x = 200;
+    let prof_w = (w - PAD_X - prof_x).max(280);
+    let p_seg = prof_w / 3;
+    let profile_daylight = (prof_x, p_y, p_seg, ctrl_h);
+    let profile_bedtime = (prof_x + p_seg, p_y, p_seg, ctrl_h);
+    let profile_compact = (prof_x + 2 * p_seg, p_y, prof_w - 2 * p_seg, ctrl_h);
+
     // Row 1: Font (unified grouped pill spanning right side)
-    let f_y = type_row_y[0] + (type_row_h[0] - ctrl_h) / 2;
+    let f_y = type_row_y[1] + (type_row_h[1] - ctrl_h) / 2;
     let font_step_w = 66;
     let font_ctrl_x = 200;
     let font_ctrl_w = (w - PAD_X - font_ctrl_x).max(280);
@@ -163,7 +183,7 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
     let font_next = (font_ctrl_x + font_ctrl_w - font_step_w, f_y, font_step_w, ctrl_h);
 
     // Row 2: Size | Weight (unified 240px grouped stepper pills)
-    let r2_y = type_row_y[1] + (type_row_h[1] - ctrl_h) / 2;
+    let r2_y = type_row_y[2] + (type_row_h[2] - ctrl_h) / 2;
     let step_w = 64;
     let group_w = 240;
     let left_right = mid_x - 28;
@@ -176,7 +196,7 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
     let bold_inc = (right_right - step_w, r2_y, step_w, ctrl_h);
 
     // Row 3: Spacing | Margins (matching 240px grouped pills!)
-    let r3_y = type_row_y[2] + (type_row_h[2] - ctrl_h) / 2;
+    let r3_y = type_row_y[3] + (type_row_h[3] - ctrl_h) / 2;
     let lh_dec = (left_right - group_w, r3_y, step_w, ctrl_h);
     let lh_inc = (left_right - step_w, r3_y, step_w, ctrl_h);
 
@@ -186,31 +206,32 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
     let margin_normal = (seg_x + seg_w, r3_y, seg_w, ctrl_h);
     let margin_wide = (seg_x + 2 * seg_w, r3_y, group_w - 2 * seg_w, ctrl_h);
 
-    // Row 4: Justify | Hyphenation (proportional 86x46 pill switches)
+    // Row 4: Justify | Hyphenation (proportional 88x44 pill switches)
     let tog_w = 88;
-    let tog_h = 46;
-    let r4_y = type_row_y[3] + (type_row_h[3] - tog_h) / 2;
+    let tog_h = if landscape { 42 } else { 46 };
+    let r4_y = type_row_y[4] + (type_row_h[4] - tog_h) / 2;
     let justify_toggle = (left_right - tog_w, r4_y, tog_w, tog_h);
     let hyphen_toggle = (right_right - tog_w, r4_y, tog_w, tog_h);
 
-    // --- Tab 2: Display (3 rows with warmth, 2 rows without warmth) ---
+    // --- Tab 2: Display (Sliders + crisp 2-row action grid) ---
     let (disp_row_y, disp_row_h, brightness_slider, warmth_slider, act_row_idx) = if supports_warmth {
-        let d_base = content_h / 3;
-        let d2_h = content_h - 2 * d_base;
-        let ry = [content_top, content_top + d_base, content_top + 2 * d_base];
-        let rh = [d_base, d_base, d2_h];
+        let d_slider = if landscape { 104 } else { 130 };
+        let d2_h = (content_h - 2 * d_slider).max(140);
+        let ry = [content_top, content_top + d_slider, content_top + 2 * d_slider];
+        let rh = [d_slider, d_slider, d2_h];
         let slider_x = PAD_X;
         let slider_w = w - 2 * PAD_X;
+        let s_off = if landscape { 16 } else { 18 };
         (
             ry,
             rh,
-            (slider_x, ry[0] + d_base / 2 + 18, slider_w),
-            (slider_x, ry[1] + d_base / 2 + 18, slider_w),
+            (slider_x, ry[0] + d_slider / 2 + s_off, slider_w),
+            (slider_x, ry[1] + d_slider / 2 + s_off, slider_w),
             2usize,
         )
     } else {
-        let d0_h = content_h / 2;
-        let d1_h = content_h - d0_h;
+        let d0_h = if landscape { 140 } else { 180 };
+        let d1_h = (content_h - d0_h).max(160);
         let ry = [content_top, content_top + d0_h, content_top + d0_h];
         let rh = [d0_h, d1_h, d1_h];
         let slider_x = PAD_X;
@@ -224,25 +245,35 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
         )
     };
 
-    let act_h = 66;
-    let act_y = disp_row_y[act_row_idx] + (disp_row_h[act_row_idx] - act_h) / 2;
+    let act_h = if landscape { 56 } else { 62 };
+    let act_vgap = if landscape { 12 } else { 14 };
+    let grid_h = 2 * act_h + act_vgap;
+    let act_y0 = disp_row_y[act_row_idx] + (disp_row_h[act_row_idx] - grid_h) / 2;
+    let act_y1 = act_y0 + act_h + act_vgap;
     let act_gap = 10;
     let act_total_w = w - 2 * PAD_X;
+
+    // Action Row 1: Paper | Dark | Portrait/Landscape | (2-Page in landscape) | WiFi
     let show_spread = width > height;
-    let btn_count = if show_spread { 6 } else { 5 };
-    let act_w = ((act_total_w - (btn_count - 1) * act_gap) / btn_count).max(96);
-    let paper_btn = (PAD_X, act_y, act_w, act_h);
-    let dark_btn = (paper_btn.0 + act_w + act_gap, act_y, act_w, act_h);
-    let rotate_btn = (dark_btn.0 + act_w + act_gap, act_y, act_w, act_h);
-    let (spread_btn, next_x) = if show_spread {
-        let sx = rotate_btn.0 + act_w + act_gap;
-        (Some((sx, act_y, act_w, act_h)), sx + act_w + act_gap)
+    let row1_count = if show_spread { 5 } else { 4 };
+    let r1_w = ((act_total_w - (row1_count - 1) * act_gap) / row1_count).max(96);
+    let paper_btn = (PAD_X, act_y0, r1_w, act_h);
+    let dark_btn = (paper_btn.0 + r1_w + act_gap, act_y0, r1_w, act_h);
+    let rotate_btn = (dark_btn.0 + r1_w + act_gap, act_y0, r1_w, act_h);
+    let (spread_btn, wifi_x) = if show_spread {
+        let sx = rotate_btn.0 + r1_w + act_gap;
+        (Some((sx, act_y0, r1_w, act_h)), sx + r1_w + act_gap)
     } else {
-        (None, rotate_btn.0 + act_w + act_gap)
+        (None, rotate_btn.0 + r1_w + act_gap)
     };
-    let wifi_btn = (next_x, act_y, act_w, act_h);
-    let sleep_x = wifi_btn.0 + act_w + act_gap;
-    let sleep_cover_btn = (sleep_x, act_y, (w - PAD_X - sleep_x).max(act_w), act_h);
+    let wifi_btn = (wifi_x, act_y0, (w - PAD_X - wifi_x).max(r1_w), act_h);
+
+    // Action Row 2: Tap Zones | Footer | Sleep
+    let r2_w = ((act_total_w - 2 * act_gap) / 3).max(120);
+    let tap_btn = (PAD_X, act_y1, r2_w, act_h);
+    let footer_btn = (tap_btn.0 + r2_w + act_gap, act_y1, r2_w, act_h);
+    let sleep_x = footer_btn.0 + r2_w + act_gap;
+    let sleep_cover_btn = (sleep_x, act_y1, (w - PAD_X - sleep_x).max(r2_w), act_h);
 
     SheetLayout {
         top,
@@ -253,6 +284,9 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
         close_btn,
         type_row_y,
         type_row_h,
+        profile_daylight,
+        profile_bedtime,
+        profile_compact,
         font_prev,
         font_next,
         size_dec,
@@ -275,6 +309,8 @@ fn compute_layout(width: u32, height: u32, supports_warmth: bool) -> SheetLayout
         rotate_btn,
         spread_btn,
         wifi_btn,
+        tap_btn,
+        footer_btn,
         sleep_cover_btn,
     }
 }
@@ -719,13 +755,26 @@ fn render_type_tab(
     let right_label_x = l.mid_x + 28;
 
     // Crisp row separators
-    for i in 0..3 {
+    for i in 0..4 {
         let hy = l.type_row_y[i] + l.type_row_h[i];
         draw_hline(buf, PAD_X, hy, w - 2 * PAD_X, 1, crate::theme::RULE_SUBTLE);
     }
 
+    // --- Row 0: 1-tap Reading Profiles (Daylight | Bedtime | Compact) ---
+    let r0_label_y = l.type_row_y[0] + (l.type_row_h[0] - 24) / 2;
+    crate::draw::draw_ui_text_bold(buf, font, "Profiles", PAD_X, r0_label_y, 24.0, crate::theme::INK, None);
+    let px = l.profile_daylight.0;
+    let py = l.profile_daylight.1;
+    let pw = l.profile_compact.0 + l.profile_compact.2 - px;
+    let ph = l.profile_daylight.3;
+    fill_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, crate::theme::RADIUS_BTN, crate::theme::BG);
+    stroke_rounded_rect(buf, px as f32, py as f32, pw as f32, ph as f32, crate::theme::RADIUS_BTN, crate::theme::BORDER_W, crate::theme::BORDER);
+    draw_segment_pill(buf, l.profile_daylight, "Daylight", settings.reading_profile == 1, font);
+    draw_segment_pill(buf, l.profile_bedtime, "Bedtime", settings.reading_profile == 2, font);
+    draw_segment_pill(buf, l.profile_compact, "Compact", settings.reading_profile == 3, font);
+
     // --- Row 1: Font ---
-    let r1_label_y = l.type_row_y[0] + (l.type_row_h[0] - 24) / 2;
+    let r1_label_y = l.type_row_y[1] + (l.type_row_h[1] - 24) / 2;
     crate::draw::draw_ui_text_bold(buf, font, "Font", PAD_X, r1_label_y, 24.0, crate::theme::INK, None);
     draw_grouped_stepper(
         buf,
@@ -738,7 +787,7 @@ fn render_type_tab(
     );
 
     // --- Row 2: Size | Weight ---
-    let r2_label_y = l.type_row_y[1] + (l.type_row_h[1] - 24) / 2;
+    let r2_label_y = l.type_row_y[2] + (l.type_row_h[2] - 24) / 2;
     crate::draw::draw_ui_text_bold(buf, font, "Size", PAD_X, r2_label_y, 24.0, crate::theme::INK, None);
     draw_grouped_stepper(
         buf,
@@ -762,7 +811,7 @@ fn render_type_tab(
     );
 
     // --- Row 3: Spacing | Margins ---
-    let r3_label_y = l.type_row_y[2] + (l.type_row_h[2] - 24) / 2;
+    let r3_label_y = l.type_row_y[3] + (l.type_row_h[3] - 24) / 2;
     crate::draw::draw_ui_text_bold(buf, font, "Spacing", PAD_X, r3_label_y, 24.0, crate::theme::INK, None);
     draw_grouped_stepper(
         buf,
@@ -787,7 +836,7 @@ fn render_type_tab(
     draw_segment_pill(buf, l.margin_wide, "L", preset == MarginPreset::Wide, font);
 
     // --- Row 4: Justify | Hyphenation ---
-    let r4_label_y = l.type_row_y[3] + (l.type_row_h[3] - 24) / 2;
+    let r4_label_y = l.type_row_y[4] + (l.type_row_h[4] - 24) / 2;
     crate::draw::draw_ui_text_bold(buf, font, "Justify", PAD_X, r4_label_y, 24.0, crate::theme::INK, None);
     draw_modern_toggle(
         buf,
@@ -819,6 +868,7 @@ fn render_display_tab(
     font: Option<&UiFont>,
 ) {
     let w = buf.width as i32;
+    let label_off = if buf.height < 1200 { 46 } else { 52 };
 
     let sep_count = if supports_warmth { 2 } else { 1 };
     for i in 0..sep_count {
@@ -828,7 +878,7 @@ fn render_display_tab(
 
     // --- Brightness Slider ---
     let b_val = settings.brightness.min(24);
-    let b_label_y = l.brightness_slider.1 - 56;
+    let b_label_y = l.brightness_slider.1 - label_off;
     crate::draw::draw_ui_text_bold(buf, font, "Brightness", PAD_X, b_label_y, 25.0, crate::theme::INK, None);
     draw_ui_text_right(
         buf,
@@ -852,7 +902,7 @@ fn render_display_tab(
     // --- Warmth Slider (hidden on Kindles without warm LEDs) ---
     if supports_warmth {
         let w_val = settings.warmth.min(24);
-        let w_label_y = l.warmth_slider.1 - 56;
+        let w_label_y = l.warmth_slider.1 - label_off;
         crate::draw::draw_ui_text_bold(buf, font, "Warmth", PAD_X, w_label_y, 25.0, crate::theme::INK, None);
         draw_ui_text_right(
             buf,
@@ -874,7 +924,7 @@ fn render_display_tab(
         );
     }
 
-    // --- Bottom Actions: Paper/Classic | Dark Mode | Rotate | WiFi | Sleep ---
+    // --- Action Row 1: Paper/Classic | Dark Mode | Rotate | (2-Page) | WiFi ---
     draw_action_pill(
         buf,
         l.paper_btn,
@@ -916,6 +966,25 @@ fn render_display_tab(
         wifi_enabled,
         font,
     );
+
+    // --- Action Row 2: Tap Zones | Footer Mode | Sleep ---
+    let tap_label = match settings.tap_profile {
+        1 => "Tap: Right",
+        2 => "Tap: Left",
+        3 => "Tap: Bottom",
+        _ => "Tap: Std",
+    };
+    draw_action_pill(buf, l.tap_btn, tap_label, settings.tap_profile != 0, font);
+
+    let footer_label = match settings.footer_mode {
+        1 => "Footer: Ch",
+        2 => "Footer: Book",
+        3 => "Footer: Off",
+        4 => "Footer: Hairline",
+        _ => "Footer: Pages",
+    };
+    draw_action_pill(buf, l.footer_btn, footer_label, false, font);
+
     draw_command_button(buf, l.sleep_cover_btn, "Sleep", font);
 }
 
@@ -1063,6 +1132,24 @@ fn hit_test_with_rect(
 
     match tab {
         SettingsTab::Type => {
+            if in_rect(l.profile_daylight, ix, iy) {
+                return Some((
+                    SettingsAction::ApplyReadingProfile(1),
+                    clamp_rect(l.profile_daylight, width, height),
+                ));
+            }
+            if in_rect(l.profile_bedtime, ix, iy) {
+                return Some((
+                    SettingsAction::ApplyReadingProfile(2),
+                    clamp_rect(l.profile_bedtime, width, height),
+                ));
+            }
+            if in_rect(l.profile_compact, ix, iy) {
+                return Some((
+                    SettingsAction::ApplyReadingProfile(3),
+                    clamp_rect(l.profile_compact, width, height),
+                ));
+            }
             if in_rect(l.font_prev, ix, iy) {
                 return Some((
                     SettingsAction::PrevFont,
@@ -1197,6 +1284,18 @@ fn hit_test_with_rect(
                     clamp_rect(l.wifi_btn, width, height),
                 ));
             }
+            if in_rect(l.tap_btn, ix, iy) {
+                return Some((
+                    SettingsAction::CycleTapProfile,
+                    clamp_rect(l.tap_btn, width, height),
+                ));
+            }
+            if in_rect(l.footer_btn, ix, iy) {
+                return Some((
+                    SettingsAction::CycleFooterMode,
+                    clamp_rect(l.footer_btn, width, height),
+                ));
+            }
             if in_rect(l.sleep_cover_btn, ix, iy) {
                 return Some((
                     SettingsAction::TriggerSleepCover,
@@ -1318,5 +1417,76 @@ mod tests {
             ),
             Some(SettingsAction::ToggleUploadServer)
         );
+    }
+
+    #[test]
+    fn type_profiles_and_display_tap_footer_hit_test_both_orientations() {
+        let mut settings = ReaderSettings::default();
+        settings.reading_profile = 2;
+        settings.tap_profile = 1;
+        settings.footer_mode = 4;
+
+        for &(w, h) in &[(DEFAULT_WIDTH, DEFAULT_HEIGHT), (1448, 1072)] {
+            let mut buf = GrayBuffer::new(w, h, 255);
+            render_settings_sheet_ex(&mut buf, &settings, SettingsTab::Type, true, w > h, true, None);
+            render_settings_sheet_ex(&mut buf, &settings, SettingsTab::Display, true, w > h, true, None);
+
+            let l = compute_layout(w, h, true);
+            assert_eq!(
+                hit_test(
+                    w,
+                    h,
+                    SettingsTab::Type,
+                    true,
+                    (l.profile_daylight.0 + l.profile_daylight.2 / 2) as u32,
+                    (l.profile_daylight.1 + l.profile_daylight.3 / 2) as u32,
+                ),
+                Some(SettingsAction::ApplyReadingProfile(1))
+            );
+            assert_eq!(
+                hit_test(
+                    w,
+                    h,
+                    SettingsTab::Type,
+                    true,
+                    (l.profile_bedtime.0 + l.profile_bedtime.2 / 2) as u32,
+                    (l.profile_bedtime.1 + l.profile_bedtime.3 / 2) as u32,
+                ),
+                Some(SettingsAction::ApplyReadingProfile(2))
+            );
+            assert_eq!(
+                hit_test(
+                    w,
+                    h,
+                    SettingsTab::Type,
+                    true,
+                    (l.profile_compact.0 + l.profile_compact.2 / 2) as u32,
+                    (l.profile_compact.1 + l.profile_compact.3 / 2) as u32,
+                ),
+                Some(SettingsAction::ApplyReadingProfile(3))
+            );
+            assert_eq!(
+                hit_test(
+                    w,
+                    h,
+                    SettingsTab::Display,
+                    true,
+                    (l.tap_btn.0 + l.tap_btn.2 / 2) as u32,
+                    (l.tap_btn.1 + l.tap_btn.3 / 2) as u32,
+                ),
+                Some(SettingsAction::CycleTapProfile)
+            );
+            assert_eq!(
+                hit_test(
+                    w,
+                    h,
+                    SettingsTab::Display,
+                    true,
+                    (l.footer_btn.0 + l.footer_btn.2 / 2) as u32,
+                    (l.footer_btn.1 + l.footer_btn.3 / 2) as u32,
+                ),
+                Some(SettingsAction::CycleFooterMode)
+            );
+        }
     }
 }

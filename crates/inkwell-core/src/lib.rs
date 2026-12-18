@@ -386,15 +386,27 @@ pub struct ReaderSettings {
     /// In landscape reading mode, render a 2-page open-book spread (`true`) or a single full-width page (`false`).
     #[serde(default = "default_true")]
     pub landscape_two_column: bool,
-    /// Reader footer display mode (`0` = Pages+%, `1` = Ch time left, `2` = Book time left, `3` = Hidden).
+    /// Reader footer display mode (`0` = Pages+%, `1` = Ch time left, `2` = Book time left, `3` = Hidden, `4` = Hairline).
     #[serde(default)]
     pub footer_mode: u8,
+    /// One-handed reader tap-zone profile (`0` = Standard, `1` = Right-Hand, `2` = Left-Hand, `3` = Bottom-Thumb).
+    #[serde(default)]
+    pub tap_profile: u8,
+    /// Active 1-tap reading typography preset (`0` = Custom, `1` = Daylight, `2` = Bedtime, `3` = Compact).
+    #[serde(default)]
+    pub reading_profile: u8,
+    /// Custom monochrome Ex Libris bookplate name shown on Sleep Spread & Colophon.
+    #[serde(default = "default_ex_libris")]
+    pub ex_libris_name: String,
     /// Kindle WiFi radio state (`true` by default).
     #[serde(default = "default_wifi_enabled")]
     pub wifi_enabled: bool,
     /// Printed-book paper chrome (alternating running header + quiet centered folio footer).
     #[serde(default = "default_true")]
     pub book_paper_mode: bool,
+    /// Show optional "Currently Reading" hero card at the top of the shelf.
+    #[serde(default = "default_true")]
+    pub shelf_show_hero: bool,
     /// Group multi-book series into interactive layered book stacks on the library shelf.
     #[serde(default = "default_true")]
     pub shelf_stack_series: bool,
@@ -414,6 +426,10 @@ fn default_wifi_enabled() -> bool {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_ex_libris() -> String {
+    "INKWELL EDITION".to_string()
 }
 
 impl Default for ReaderSettings {
@@ -439,8 +455,12 @@ impl Default for ReaderSettings {
             landscape: false,
             landscape_two_column: true,
             footer_mode: 0,
+            tap_profile: 0,
+            reading_profile: 0,
+            ex_libris_name: default_ex_libris(),
             wifi_enabled: true,
             book_paper_mode: true,
+            shelf_show_hero: true,
             shelf_stack_series: true,
         }
     }
@@ -471,6 +491,12 @@ pub struct BookEntry {
     /// `0` or `1` = regular single book; `>= 2` = collapsed Series Stack card representing `stack_count` books in `series`.
     #[serde(default)]
     pub stack_count: usize,
+    /// For collapsed Series Stacks (`stack_count >= 2`): number of finished books in this series.
+    #[serde(default)]
+    pub stack_finished_count: usize,
+    /// `true` when inside a series view and this book is the first unread volume after the last finished/in-progress book.
+    #[serde(default)]
+    pub is_up_next: bool,
     /// Real whole-book reading progress percentage (`0..=100`).
     #[serde(default)]
     pub progress_percent: u8,

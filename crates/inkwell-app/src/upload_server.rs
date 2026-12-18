@@ -18,6 +18,9 @@ const MAX_UPLOAD_BYTES: usize = 256 * 1024 * 1024; // 256 MiB safety cap
 pub struct WebSyncBridge {
     pub hardcover_token: Option<String>,
     pub goodreads_csv: String,
+    pub bookmarks_markdown: String,
+    pub ex_libris_name: String,
+    pub ex_libris_updated: bool,
     pub token_updated: bool,
     pub fetch_ratings_requested: bool,
 }
@@ -99,8 +102,19 @@ const UPLOAD_HTML: &str = r#"<!DOCTYPE html>
     </div>
     <div class="row">
       <a class="btn secondary" href="/export/goodreads.csv">Download Goodreads / StoryGraph CSV</a>
+      <a class="btn secondary" href="/export/bookmarks.md">Download Bookmarks &amp; Journal (.md)</a>
     </div>
     <div id="syncStatus" class="status">Status: checking...</div>
+  </div>
+
+  <div class="card">
+    <h2>Ex Libris Bookplate</h2>
+    <p class="sub" style="margin-bottom:8px;">Personalize the engraved bookplate crest shown on your Sleep Spread and End-of-Book Colophon.</p>
+    <div class="row">
+      <input id="exLibrisInput" type="text" maxlength="48" placeholder="INKWELL EDITION">
+      <button id="saveExLibris" type="button">Save Bookplate</button>
+    </div>
+    <div id="exLibrisStatus" class="status"></div>
   </div>
 </main>
 <script>
@@ -110,6 +124,9 @@ const log = document.getElementById('log');
 const tokenInput = document.getElementById('hcToken');
 const saveBtn = document.getElementById('saveToken');
 const syncStatus = document.getElementById('syncStatus');
+const exLibrisInput = document.getElementById('exLibrisInput');
+const saveExLibrisBtn = document.getElementById('saveExLibris');
+const exLibrisStatus = document.getElementById('exLibrisStatus');
 
 async function refreshSyncStatus() {
   try {
@@ -119,8 +136,33 @@ async function refreshSyncStatus() {
       syncStatus.textContent = txt;
     }
   } catch (e) {}
+  try {
+    const r2 = await fetch('/api/ex-libris');
+    if (r2.ok) {
+      const name = (await r2.text()).trim();
+      if (name) exLibrisInput.value = name;
+    }
+  } catch (e) {}
 }
 refreshSyncStatus();
+
+saveExLibrisBtn.addEventListener('click', async () => {
+  const val = exLibrisInput.value.trim();
+  exLibrisStatus.textContent = 'Saving bookplate...';
+  try {
+    const r = await fetch('/api/ex-libris', { method: 'POST', body: val });
+    if (r.ok) {
+      exLibrisStatus.textContent = await r.text();
+      exLibrisStatus.className = 'status ok';
+    } else {
+      exLibrisStatus.textContent = 'Failed (' + r.status + ')';
+      exLibrisStatus.className = 'status err';
+    }
+  } catch (e) {
+    exLibrisStatus.textContent = 'Network error';
+    exLibrisStatus.className = 'status err';
+  }
+});
 
 saveBtn.addEventListener('click', async () => {
   const val = tokenInput.value.trim();
@@ -340,6 +382,53 @@ fn handle_client(
         stream.write_all(header.as_bytes())?;
         stream.write_all(&csv_bytes)?;
         stream.flush()?;
+        return Ok(());
+    }
+
+    if method == "GET" && target.starts_with("/export/bookmarks.md") {
+        let md_bytes = bridge
+            .lock()
+            .map(|g| g.bookmarks_markdown.clone().into_bytes())
+            .unwrap_or_default();
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/markdown; charset=utf-8\r\nContent-Disposition: attachment; filename=\"inkwell-bookmarks.md\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            md_bytes.len()
+        );
+        stream.write_all(header.as_bytes())?;
+        stream.write_all(&md_bytes)?;
+        stream.flush()?;
+        return Ok(());
+    }
+
+    if method == "GET" && target.starts_with("/api/ex-libris") {
+        let name = bridge
+            .lock()
+            .map(|g| g.ex_libris_name.clone())
+            .unwrap_or_default();
+        send_response(&mut stream, "200 OK", "text/plain; charset=utf-8", name.as_bytes())?;
+        return Ok(());
+    }
+
+    if method == "POST" && target.starts_with("/api/ex-libris") {
+        let body = read_exact_body(&mut stream, &header_buf, header_end + 4, content_length.min(512))?;
+        let raw = String::from_utf8_lossy(&body);
+        let cleaned: String = raw
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(48)
+            .collect();
+        let final_name = if cleaned.is_empty() {
+            "INKWELL EDITION".to_string()
+        } else {
+            cleaned
+        };
+        if let Ok(mut g) = bridge.lock() {
+            g.ex_libris_name = final_name.clone();
+            g.ex_libris_updated = true;
+        }
+        let reply = format!("Bookplate updated: {final_name}");
+        send_response(&mut stream, "200 OK", "text/plain; charset=utf-8", reply.as_bytes())?;
         return Ok(());
     }
 

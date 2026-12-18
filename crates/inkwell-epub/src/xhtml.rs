@@ -20,6 +20,7 @@ struct InlineState {
     font_size_em: Option<f32>,
     letter_spacing_em: Option<f32>,
     footnote_id: Option<String>,
+    link_href: Option<String>,
 }
 
 /// Callback type for loading an image by its relative `src` attribute from the EPUB archive.
@@ -878,6 +879,7 @@ fn inline_from_block(
             None
         },
         footnote_id: None,
+        link_href: None,
     }
 }
 
@@ -1019,6 +1021,7 @@ fn collect_spans(node: &Handle, css: &CssStyleSheet, base: &InlineState) -> Vec<
                 && prev.font_size_em == span.font_size_em
                 && prev.letter_spacing_em == span.letter_spacing_em
                 && prev.footnote_id == span.footnote_id
+                && prev.link_href == span.link_href
             {
                 // Avoid double spaces across span boundaries
                 if prev.text.ends_with(' ') && span.text.starts_with(' ') {
@@ -1061,6 +1064,7 @@ fn collect_spans_rec(
                         font_size_em: state.font_size_em,
                         letter_spacing_em: state.letter_spacing_em,
                         footnote_id: state.footnote_id.clone(),
+                        link_href: state.link_href.clone(),
                     });
                 }
             }
@@ -1085,6 +1089,7 @@ fn collect_spans_rec(
                         font_size_em: state.font_size_em,
                         letter_spacing_em: state.letter_spacing_em,
                         footnote_id: state.footnote_id.clone(),
+                        link_href: state.link_href.clone(),
                     });
                     continue;
                 }
@@ -1134,6 +1139,17 @@ fn collect_spans_rec(
                             detect_noteref_id(child, &attrs_ref, &classes, state.superscript)
                         {
                             next.footnote_id = Some(fn_id);
+                        } else if let Some(href) = get_attr(&attrs_ref, "href") {
+                            let trimmed = href.trim();
+                            let lower = trimmed.to_ascii_lowercase();
+                            if !trimmed.is_empty()
+                                && !lower.starts_with("http://")
+                                && !lower.starts_with("https://")
+                                && !lower.starts_with("mailto:")
+                                && !lower.starts_with("javascript:")
+                            {
+                                next.link_href = Some(trimmed.to_string());
+                            }
                         }
                     }
                     _ => {}
@@ -1204,4 +1220,35 @@ fn is_ornamental_scene_break(trimmed: &str, align: TextAlign) -> bool {
         || trimmed
             .chars()
             .all(|c| c.is_whitespace() || matches!(c, '*' | '•' | '·' | '§' | '❧' | '❦' | '—' | '–' | '-' | '~' | '#' | '♦' | '❖' | '✦' | '✧' | '⁂'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_internal_links_and_ignores_external_urls() {
+        let html = r#"<html><body>
+            <p><a href="ch02.xhtml">Chapter 2</a> and <a href="https://example.com">External</a></p>
+        </body></html>"#;
+        let css = CssStyleSheet::default();
+        let mut loader = |_src: &str| None;
+        let (_title, blocks) = parse_xhtml_blocks(html, &css, &mut loader);
+        assert_eq!(blocks.len(), 1);
+        let Block::Paragraph { spans, .. } = &blocks[0] else {
+            panic!("expected paragraph block");
+        };
+
+        let ch2_span = spans
+            .iter()
+            .find(|s| s.text.contains("Chapter 2"))
+            .expect("missing Chapter 2 span");
+        assert_eq!(ch2_span.link_href.as_deref(), Some("ch02.xhtml"));
+
+        let ext_span = spans
+            .iter()
+            .find(|s| s.text.contains("External"))
+            .expect("missing External span");
+        assert_eq!(ext_span.link_href, None);
+    }
 }

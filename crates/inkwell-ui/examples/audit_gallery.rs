@@ -1,14 +1,20 @@
 use inkwell_core::{BookEntry, GrayBuffer, ReaderSettings, DEFAULT_HEIGHT, DEFAULT_WIDTH};
+use inkwell_ui::book_detail_sheet::{render_book_detail_sheet, BookDetailView};
 use inkwell_ui::fictionary::{render_fictionary_card, render_footnote_card, FictionaryEntry};
 use inkwell_ui::filter_sheet::{render_filter_sheet, FilterKind, FilterOption};
 use inkwell_ui::keyboard::render_keyboard;
-use inkwell_ui::reader_hud::{render_book_colophon, render_reader_hud, ReaderHudState};
+use inkwell_ui::reader_hud::{
+    render_book_colophon, render_book_colophon_ex, render_previously_card, render_reader_hud,
+    render_ref_peek_card, render_status_bar, ReaderHudState,
+};
 use inkwell_ui::settings_sheet::{
     render_settings_sheet_ex, render_shelf_settings_sheet, SettingsTab,
 };
 use inkwell_ui::shelf::{render_shelf, ShelfFilter, ShelfGrid, ShelfSort, ShelfState, ShelfViewMode};
 use inkwell_ui::stats_sheet::{render_stats_sheet, DayBar, ReadingStatsView, StatsBookRow};
-use inkwell_ui::toc_sheet::{render_toc_sheet, TocRow};
+use inkwell_ui::toc_sheet::{
+    render_notebook_sheet, render_toc_sheet, BookmarkRow, HighlightRow, TocRow,
+};
 use inkwell_ui::wifi_sheet::{render_wifi_sheet, WifiRow};
 use inkwell_ui::UiFont;
 use std::path::PathBuf;
@@ -56,6 +62,8 @@ fn make_book(
         finished,
         total_seconds_read: 7200,
         stack_count,
+        stack_finished_count: 0,
+        is_up_next: false,
         community_rating: comm,
         my_rating: mine.unwrap_or(0),
     }
@@ -248,6 +256,145 @@ fn main() {
         save_png(&buf, &out_dir.join("12_colophon.png"));
     }
 
+    // 13. Book Jacket Detail Sheet (Portrait)
+    {
+        let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 240);
+        let view = BookDetailView {
+            book: &books[0],
+            description: Some(
+                "Hadrian Marlowe, a man revered as a hero and despised as a murderer, chronicles \
+                his journey from aristocratic exile on Delos to the far reaches of the Sollan Empire \
+                and the alien war that reshaped humanity."
+            ),
+        };
+        render_book_detail_sheet(&mut buf, &view, f);
+        save_png(&buf, &out_dir.join("13_book_jacket.png"));
+    }
+
+    // 14. Reader Ribbon & Refs HUD
+    {
+        let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        let hud = ReaderHudState {
+            book_title: "Empire of Silence".into(),
+            book_author: "Christopher Ruocchio".into(),
+            chapter_title: "Chapter 14: The Quiet of Emesh".into(),
+            chapter_index: 13,
+            chapter_count: 58,
+            page_in_chapter: 4,
+            pages_in_chapter: 18,
+            page_in_book: 214,
+            pages_in_book: 612,
+            book_percent: 35,
+            battery_percent: 94,
+            hud_visible: true,
+            is_bookmarked: false,
+            clock_text: "12:35".into(),
+            chapter_tick_fracs: vec![0.12, 0.28, 0.45, 0.62, 0.78, 0.91],
+            jump_back_label: Some("p. 198".into()),
+            scrubber_preview: Some("Ch 14 · p. 214".into()),
+            scrubber_snippet: Some("The rain over Emesh smelled of copper and old stone as the carriage turned toward the citadel.".into()),
+            est_chapter_minutes: Some(19),
+            has_refs: true,
+            ribbon_active: true,
+            is_ribbon_page: true,
+            ribbon_label: Some("Ch.11 · p.3".into()),
+            ..Default::default()
+        };
+        render_status_bar(&mut buf, &hud, f);
+        render_reader_hud(&mut buf, &hud, f);
+        save_png(&buf, &out_dir.join("14_reader_ribbon_hud.png"));
+    }
+
+    // 15. TOC Unified Notebook Tab
+    {
+        let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        let bms = vec![
+            BookmarkRow { chapter_index: 2, page_index: 7, label: "Arrival on Emesh".into() },
+            BookmarkRow { chapter_index: 13, page_index: 4, label: "Chapter 14: The Quiet of Emesh".into() },
+        ];
+        let hls = vec![
+            HighlightRow {
+                chapter_index: 4,
+                page_index: 11,
+                text: "We are shaped by the stories we keep quiet, not merely the ones we carve into marble.".into(),
+                note: Some("Key thematic motif".into()),
+            },
+            HighlightRow {
+                chapter_index: 9,
+                page_index: 2,
+                text: "History remembers the flame long after everyone has forgotten who struck the flint.".into(),
+                note: None,
+            },
+        ];
+        render_notebook_sheet(&mut buf, f, &bms, &hls, 0, true);
+        save_png(&buf, &out_dir.join("15_toc_notebook.png"));
+    }
+
+    // 16. Modal Reference Quick-Peek Card
+    {
+        let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 240);
+        let body = "Dramatis Personae\n\n\
+            Hadrian Marlowe — Eldest son of Lord Alistair Marlowe, trained by the Scholiasts of Delos.\n\n\
+            Valka Onderra — Xenologist from Tavros assigned to the excavation beyond the Red City.\n\n\
+            Countess Sabine — Envoy of the Sollan Empire presiding over trade tariffs in the outer arm.";
+        render_ref_peek_card(&mut buf, "Dramatis Personae", body, 0, f);
+        save_png(&buf, &out_dir.join("16_ref_peek.png"));
+    }
+
+    // 17. "Previously…" Re-Entry Card
+    {
+        let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 240);
+        render_previously_card(
+            &mut buf,
+            "Empire of Silence",
+            "Chapter 14: The Quiet of Emesh",
+            "The rain over Emesh smelled of copper and old stone as the carriage turned toward the citadel gates.",
+            42,
+            6,
+            245,
+            f,
+        );
+        save_png(&buf, &out_dir.join("17_previously_card.png"));
+    }
+
+    // 18. End-of-Book Colophon with Up Next & Ex Libris
+    {
+        let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        render_book_colophon_ex(
+            &mut buf,
+            "Empire of Silence",
+            "Christopher Ruocchio",
+            612,
+            744,
+            5,
+            Some(4.4),
+            Some(("Howling Dark", None)),
+            "EX LIBRIS · INKWELL",
+            f,
+        );
+        save_png(&buf, &out_dir.join("18_colophon_next.png"));
+    }
+
+    // 19. Shelf with Currently Reading Hero Banner & Series Progress / Up Next
+    {
+        let mut hero_books = sample_books();
+        hero_books[2].is_up_next = true;
+        hero_books[3].stack_finished_count = 3;
+        hero_books[4].stack_finished_count = 2;
+        let mut buf = GrayBuffer::new(DEFAULT_WIDTH, DEFAULT_HEIGHT, 255);
+        let state = ShelfState {
+            clock_text: "12:36".into(),
+            battery_percent: 94,
+            show_hero: true,
+            hero_book_index: Some(0),
+            hero_chapter_label: Some("Ch. 13 · 42%".into()),
+            hero_est_minutes: Some(48),
+            ..Default::default()
+        };
+        render_shelf(&mut buf, &hero_books, &state, Some(&hero_books[0]), false, f);
+        save_png(&buf, &out_dir.join("19_shelf_hero.png"));
+    }
+
     // === LANDSCAPE (1448 x 1072) GALLERY ===
     let lw = DEFAULT_HEIGHT; // 1448
     let lh = DEFAULT_WIDTH;  // 1072
@@ -411,5 +558,20 @@ fn main() {
         save_png(&buf, &out_dir.join("ls_12_colophon.png"));
     }
 
-    println!("Rendered 24 UI audit screenshots (12 Portrait + 12 Landscape) to {}", out_dir.display());
+    // LS-13. Book Jacket Detail Sheet (Landscape)
+    {
+        let mut buf = GrayBuffer::new(lw, lh, 240);
+        let view = BookDetailView {
+            book: &books[0],
+            description: Some(
+                "Hadrian Marlowe, a man revered as a hero and despised as a murderer, chronicles \
+                his journey from aristocratic exile on Delos to the far reaches of the Sollan Empire \
+                and the alien war that reshaped humanity."
+            ),
+        };
+        render_book_detail_sheet(&mut buf, &view, f);
+        save_png(&buf, &out_dir.join("ls_13_book_jacket.png"));
+    }
+
+    println!("Rendered 32 UI audit screenshots (19 Portrait + 13 Landscape) to {}", out_dir.display());
 }

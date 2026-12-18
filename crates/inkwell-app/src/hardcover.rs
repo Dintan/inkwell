@@ -298,6 +298,8 @@ mod tests {
             last_chapter: 10,
             last_page: 2,
             stack_count: 0,
+            stack_finished_count: 0,
+            is_up_next: false,
             progress_percent: 100,
             finished: true,
             total_seconds_read: 3600,

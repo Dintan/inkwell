@@ -145,6 +145,7 @@ pub struct StyledSpan {
     pub font_size_em: Option<f32>,
     pub letter_spacing_em: Option<f32>,
     pub footnote_id: Option<String>,
+    pub link_href: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +162,8 @@ pub struct EpubMetadata {
     pub language: String,
     pub series: Option<String>,
     pub series_index: Option<f32>,
+    /// Cleaned plain-text publisher synopsis/blurb from `<dc:description>` (if present).
+    pub description: Option<String>,
 }
 
 impl EpubBook {
@@ -184,6 +187,7 @@ impl EpubBook {
         let mut language = String::from("en");
         let mut series: Option<String> = None;
         let mut series_index: Option<f32> = None;
+        let mut description: Option<String> = None;
 
         if let Some(meta_node) = find_descendant(&opf_doc.root(), "metadata") {
             for child in meta_node.children().filter(|n| n.is_element()) {
@@ -197,6 +201,14 @@ impl EpubBook {
                     "creator" if author.is_empty() => {
                         if let Some(a) = child.text() {
                             author = a.trim().to_string();
+                        }
+                    }
+                    "description" if description.is_none() => {
+                        if let Some(raw) = child.text() {
+                            let cleaned = clean_opf_description(raw);
+                            if !cleaned.is_empty() {
+                                description = Some(cleaned);
+                            }
                         }
                     }
                     "language" => {
@@ -256,6 +268,7 @@ impl EpubBook {
             language,
             series,
             series_index,
+            description,
         })
     }
 
@@ -922,6 +935,56 @@ impl EpubBook {
         }
 
         hits
+    }
+
+    /// Resolve an internal XHTML link `href` (from `from_chapter`) to its target logical chapter index.
+    pub fn resolve_internal_link_chapter(&self, from_chapter: usize, href: &str) -> Option<usize> {
+        let trimmed = href.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.starts_with('#') {
+            return (from_chapter < self.chapters.len()).then_some(from_chapter);
+        }
+
+        let clean_rel = strip_fragment_and_query(trimmed).trim();
+        if clean_rel.is_empty() {
+            return None;
+        }
+
+        let base_dir = self
+            .spine_zip_paths
+            .get(from_chapter)
+            .and_then(|paths| paths.first())
+            .map(|p| parent_dir(p))
+            .unwrap_or_default();
+
+        let resolved = resolve_zip_path(&base_dir, clean_rel);
+        let resolved_lower = percent_decode(&resolved).to_ascii_lowercase();
+        let rel_norm = normalize_zip_path(clean_rel);
+        let rel_lower = percent_decode(&rel_norm).to_ascii_lowercase();
+
+        // 1. Exact match against normalized spine ZIP paths
+        for (ch_idx, paths) in self.spine_zip_paths.iter().enumerate() {
+            for entry in paths {
+                if normalize_zip_path(strip_fragment_and_query(entry)) == resolved {
+                    return Some(ch_idx);
+                }
+            }
+        }
+
+        // 2. Case-insensitive + URL percent-decoded fallback
+        for (ch_idx, paths) in self.spine_zip_paths.iter().enumerate() {
+            for entry in paths {
+                let entry_norm = normalize_zip_path(strip_fragment_and_query(entry));
+                let entry_lower = percent_decode(&entry_norm).to_ascii_lowercase();
+                if entry_lower == resolved_lower || entry_lower == rel_lower {
+                    return Some(ch_idx);
+                }
+            }
+        }
+
+        None
     }
 }
 
@@ -1712,6 +1775,39 @@ fn resolve_cross_file_footnotes(
             }
         }
     }
+}
+
+/// Strip HTML tags and normalize whitespace in an OPF `<dc:description>` blurb.
+fn clean_opf_description(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            '>' => {
+                in_tag = false;
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&#160;", " ")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

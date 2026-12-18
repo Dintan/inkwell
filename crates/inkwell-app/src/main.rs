@@ -16,6 +16,10 @@ use inkwell_hal::sleep_cover::{render_cover_fullscreen, render_image_viewer, Ima
 use inkwell_hal::wifi::{connect_wifi_network, query_wifi_status, WifiStatus};
 use inkwell_hal::SimFrameState;
 use inkwell_typeset::{paginate_chapter, render_page, FontStore, RenderedPage};
+use inkwell_ui::book_detail_sheet::{
+    hit_rect as book_detail_hit_rect, hit_test as book_detail_hit_test, render_book_detail_sheet,
+    BookDetailAction, BookDetailView,
+};
 use inkwell_ui::fictionary::{
     hit_test_dismiss, render_fictionary_card, render_footnote_card, FictionaryDb, FictionaryEntry,
 };
@@ -27,10 +31,11 @@ use inkwell_ui::keyboard::{
     hit_rect as keyboard_hit_rect, hit_test as keyboard_hit_test, render_keyboard, KeyboardAction,
 };
 use inkwell_ui::reader_hud::{
-    colophon_hit_rect, colophon_hit_test, hit_rect as hud_hit_rect, hit_test as hud_hit_test,
-    image_viewer_hud_hit_test, render_book_colophon, render_editorial_sleep,
-    render_image_viewer_hud, render_landscape_sleep_spread, render_reader_hud, ColophonAction,
-    HudAction, ImageViewerAction, ReaderHudState,
+    colophon_hit_rect_ex, colophon_hit_test_ex, hit_rect as hud_hit_rect, hit_test as hud_hit_test,
+    image_viewer_hud_hit_test, ref_peek_hit_test, render_book_colophon_ex, render_editorial_sleep,
+    render_image_viewer_hud, render_landscape_sleep_spread, render_previously_card,
+    render_reader_hud, render_ref_peek_card, ColophonAction, HudAction, ImageViewerAction,
+    ReaderHudState, RefPeekAction,
 };
 use inkwell_ui::settings_sheet::{
     hit_rect as settings_hit_rect, hit_test as settings_hit_test, render_settings_sheet_ex,
@@ -46,8 +51,9 @@ use inkwell_ui::stats_sheet::{
     StatsBookRow,
 };
 use inkwell_ui::toc_sheet::{
-    bookmarks_hit_rect, bookmarks_hit_test, hit_rect as toc_hit_rect, hit_test as toc_hit_test,
-    page_for_chapter, render_bookmarks_sheet, render_toc_sheet, BookmarkRow, TocAction, TocRow,
+    hit_rect_ex as toc_hit_rect_ex, hit_test_ex as toc_hit_test_ex, notebook_hit_rect,
+    notebook_hit_test, page_for_chapter, refs_hit_rect, refs_hit_test, render_notebook_sheet,
+    render_refs_sheet, render_toc_sheet_ex, BookmarkRow, HighlightRow, TocAction, TocRow, TocTab,
     TOC_ROWS_PER_PAGE,
 };
 use inkwell_ui::wifi_sheet::{
@@ -132,7 +138,18 @@ fn default_secs_per_page() -> f32 {
     45.0
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HighlightEntry {
+    pub chapter_index: usize,
+    pub page_index: usize,
+    pub text: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub created_unix: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BookProgress {
     #[serde(default)]
     pub progress_percent: u8,
@@ -148,6 +165,8 @@ pub struct BookProgress {
     pub last_opened_unix: u64,
     #[serde(default)]
     pub my_rating: u8,
+    #[serde(default)]
+    pub highlights: Vec<HighlightEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -612,17 +631,22 @@ struct AppState {
     hud_visible: bool,
     hud_show_author: bool,
     jump_back_stack: Vec<(usize, usize, usize)>,
+    ribbon_pos: Option<(usize, usize)>,
     scrubber_preview: Option<String>,
     show_colophon: bool,
     settings_open: bool,
     settings_tab: SettingsTab,
     show_toc: bool,
-    toc_show_bookmarks: bool,
+    toc_tab: TocTab,
     toc_page: usize,
+    book_detail_idx: Option<usize>,
+    book_detail_description: Option<String>,
     sleeping: bool,
     fictionary_db: Option<FictionaryDb>,
     active_fictionary: Option<FictionaryEntry>,
     active_footnote: Option<(String, String)>,
+    ref_peek: Option<(usize, String, String, usize, usize)>,
+    previously_card: Option<(String, String, String, u8, u64, u32)>,
     active_zoom_image: Option<ImageViewerState>,
     /// Speculative N±1 pre-rasterized reading pages keyed by `(chapter_index, page_index, dark_mode)`.
     page_cache: Arc<Mutex<HashMap<(usize, usize, bool), GrayBuffer>>>,
@@ -735,10 +759,122 @@ impl AppState {
         generate_goodreads_csv(&self.books, &finished_dates, &self.book_metadata)
     }
 
+    fn build_bookmarks_markdown(&self) -> String {
+        let mut md = String::from("# Inkwell Bookmarks & Reading Journal\n\n");
+        let stats = self.build_reading_stats_view();
+        md.push_str(&format!(
+            "- **Books finished**: {}\n- **Current streak**: {} day(s)\n- **Total reading time**: {}h {}m\n\n",
+            stats.books_finished,
+            stats.streak_days,
+            stats.total_minutes_all_time / 60,
+            stats.total_minutes_all_time % 60
+        ));
+
+        let mut any_bm = false;
+        let mut keys: Vec<&String> = self.book_bookmarks.keys().collect();
+        keys.sort();
+        for key in keys {
+            let Some(list) = self.book_bookmarks.get(key) else {
+                continue;
+            };
+            if list.is_empty() {
+                continue;
+            }
+            any_bm = true;
+            let (title, author) = self
+                .books
+                .iter()
+                .find(|b| b.path.to_string_lossy() == key.as_str())
+                .map(|b| {
+                    (
+                        clean_display_title(&b.title).to_string(),
+                        normalize_author(&b.author),
+                    )
+                })
+                .unwrap_or_else(|| {
+                    let fallback = Path::new(key)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(key.as_str())
+                        .to_string();
+                    (fallback, String::new())
+                });
+            if author.is_empty() {
+                md.push_str(&format!("## {title}\n\n"));
+            } else {
+                md.push_str(&format!("## {title} — *{author}*\n\n"));
+            }
+            for (ch, pg, label) in list {
+                md.push_str(&format!("- **Ch. {} · p. {}** — {}\n", ch + 1, pg + 1, label));
+            }
+            md.push('\n');
+        }
+        if !any_bm {
+            md.push_str("_No bookmarks saved yet._\n\n");
+        }
+
+        md.push_str("## Highlights\n\n");
+        let mut any_hl = false;
+        let mut hl_keys: Vec<&String> = self.book_stats.keys().collect();
+        hl_keys.sort();
+        for key in hl_keys {
+            let Some(st) = self.book_stats.get(key) else {
+                continue;
+            };
+            if st.highlights.is_empty() {
+                continue;
+            }
+            any_hl = true;
+            let (title, author) = self
+                .books
+                .iter()
+                .find(|b| b.path.to_string_lossy() == key.as_str())
+                .map(|b| {
+                    (
+                        clean_display_title(&b.title).to_string(),
+                        normalize_author(&b.author),
+                    )
+                })
+                .unwrap_or_else(|| {
+                    let fallback = Path::new(key)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(key.as_str())
+                        .to_string();
+                    (fallback, String::new())
+                });
+            if author.is_empty() {
+                md.push_str(&format!("### {title}\n\n"));
+            } else {
+                md.push_str(&format!("### {title} — *{author}*\n\n"));
+            }
+            for hl in &st.highlights {
+                md.push_str(&format!(
+                    "> {}  \n> — *Ch. {} · p. {}*\n\n",
+                    hl.text.trim(),
+                    hl.chapter_index + 1,
+                    hl.page_index + 1
+                ));
+                if let Some(note) = hl.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    md.push_str(&format!("*Note:* {note}\n\n"));
+                }
+            }
+        }
+        if !any_hl {
+            md.push_str("_No highlights saved yet._\n");
+        }
+        md
+    }
+
     fn refresh_web_bridge(&self) {
         let csv = self.build_goodreads_export_csv();
+        let md = self.build_bookmarks_markdown();
         if let Ok(mut g) = self.web_bridge.lock() {
             g.goodreads_csv = csv;
+            g.bookmarks_markdown = md;
+            if !g.ex_libris_updated {
+                g.ex_libris_name = self.settings.ex_libris_name.clone();
+            }
             if !g.token_updated {
                 g.hardcover_token = self.hardcover_token.clone();
             }
@@ -972,7 +1108,7 @@ impl AppState {
             if book.entry.last_opened_unix > prog.last_opened_unix {
                 prog.last_opened_unix = book.entry.last_opened_unix;
             }
-            let synced = *prog;
+            let synced = prog.clone();
             book.entry.last_chapter = pos.0;
             book.entry.last_page = pos.1;
             book.entry.progress_percent = synced.progress_percent;
@@ -1103,12 +1239,16 @@ impl AppState {
             && q.is_empty()
         {
             let mut series_counts: HashMap<String, usize> = HashMap::new();
+            let mut series_finished: HashMap<String, usize> = HashMap::new();
             let mut series_authors: HashMap<String, std::collections::HashSet<String>> =
                 HashMap::new();
             for b in &filtered {
                 if let Some(s) = b.series.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     let key = s.to_ascii_lowercase();
                     *series_counts.entry(key.clone()).or_insert(0) += 1;
+                    if b.finished {
+                        *series_finished.entry(key.clone()).or_insert(0) += 1;
+                    }
                     let norm_a = normalize_author(&b.author).trim().to_ascii_lowercase();
                     if !norm_a.is_empty() && norm_a != "unknown author" {
                         series_authors.entry(key).or_default().insert(norm_a);
@@ -1119,10 +1259,13 @@ impl AppState {
             let mut seen_series: HashMap<String, usize> = HashMap::new();
             for mut b in filtered {
                 b.stack_count = 0;
+                b.stack_finished_count = 0;
+                b.is_up_next = false;
                 if let Some(s) = b.series.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     let key = s.to_ascii_lowercase();
                     let count = series_counts.get(&key).copied().unwrap_or(1);
                     if count >= 2 {
+                        let finished_count = series_finished.get(&key).copied().unwrap_or(0);
                         let multi_author = series_authors
                             .get(&key)
                             .map_or(false, |authors| authors.len() >= 2);
@@ -1144,12 +1287,14 @@ impl AppState {
                                 let stack_count = existing.stack_count;
                                 *existing = b;
                                 existing.stack_count = stack_count;
+                                existing.stack_finished_count = finished_count;
                                 if multi_author {
                                     existing.author = "Various Authors".to_string();
                                 }
                             }
                         } else {
                             b.stack_count = count;
+                            b.stack_finished_count = finished_count;
                             if multi_author {
                                 b.author = "Various Authors".to_string();
                             }
@@ -1185,6 +1330,32 @@ impl AppState {
         } else {
             for b in &mut filtered {
                 b.stack_count = 0;
+                b.stack_finished_count = 0;
+                b.is_up_next = false;
+            }
+            if matches!(self.shelf_state.filter, ShelfFilter::Series(_)) && !filtered.is_empty() {
+                let mut order: Vec<usize> = (0..filtered.len()).collect();
+                order.sort_by(|&ia, &ib| {
+                    let a = &filtered[ia];
+                    let b = &filtered[ib];
+                    a.series_index
+                        .unwrap_or(f32::MAX)
+                        .partial_cmp(&b.series_index.unwrap_or(f32::MAX))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+                });
+                let highest_active_pos = order.iter().rposition(|&i| {
+                    let b = &filtered[i];
+                    b.finished || b.progress_percent > 0 || b.last_chapter > 0 || b.last_page > 0
+                });
+                if let Some(pos) = highest_active_pos {
+                    if let Some(&up_next_idx) = order[pos + 1..].iter().find(|&&i| {
+                        let b = &filtered[i];
+                        !b.finished && b.progress_percent == 0
+                    }) {
+                        filtered[up_next_idx].is_up_next = true;
+                    }
+                }
             }
         }
 
@@ -1194,7 +1365,38 @@ impl AppState {
             self.shelf_state.page = 0;
         }
         self.visible_books = filtered;
+        self.sync_shelf_hero_state();
         self.ensure_visible_covers();
+    }
+
+    fn sync_shelf_hero_state(&mut self) {
+        self.shelf_state.show_hero = self.settings.shelf_show_hero;
+        if !self.settings.shelf_show_hero
+            || !matches!(self.shelf_state.filter, ShelfFilter::All)
+            || !self.shelf_state.search_query.trim().is_empty()
+        {
+            self.shelf_state.hero_book_index = None;
+            self.shelf_state.hero_chapter_label = None;
+            self.shelf_state.hero_est_minutes = None;
+            return;
+        }
+        let best = self
+            .visible_books
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                !b.finished && (b.progress_percent > 0 || b.last_opened_unix > 0)
+            })
+            .max_by_key(|(_, b)| (b.last_opened_unix, b.progress_percent));
+        if let Some((idx, b)) = best {
+            self.shelf_state.hero_book_index = Some(idx);
+            self.shelf_state.hero_chapter_label = Some(format!("Ch. {}", b.last_chapter + 1));
+            self.shelf_state.hero_est_minutes = None;
+        } else {
+            self.shelf_state.hero_book_index = None;
+            self.shelf_state.hero_chapter_label = None;
+            self.shelf_state.hero_est_minutes = None;
+        }
     }
 
     fn ensure_visible_covers(&mut self) {
@@ -1346,8 +1548,9 @@ impl AppState {
             .metadata_for_path(&entry.path)
             .and_then(|m| m.community_rating);
         let sync_hc_id = self.metadata_for_path(&entry.path).and_then(|m| m.hc_id);
-        {
+        let (prev_opened, prev_progress_pct, prev_total_secs) = {
             let st = self.book_stats.entry(key).or_default();
+            let prev = st.last_opened_unix;
             st.last_opened_unix = now;
             entry.progress_percent = st.progress_percent;
             entry.finished = st.finished;
@@ -1357,7 +1560,8 @@ impl AppState {
             if let Some(r) = community_rating.filter(|&v| v > 0.0) {
                 entry.community_rating = Some(r);
             }
-        }
+            (prev, st.progress_percent, st.total_seconds_read)
+        };
         let mut fonts = self.base_fonts.clone();
         fonts.register_embedded(&epub.embedded_fonts);
         self.active_fonts = fonts;
@@ -1398,6 +1602,64 @@ impl AppState {
             *slot = Some(pages.len().max(1));
         }
 
+        let previously_card = if (entry.last_chapter > 0 || entry.last_page > 0)
+            && prev_opened > 0
+            && now.saturating_sub(prev_opened) >= 3 * 86400
+        {
+            let days_ago = now.saturating_sub(prev_opened) / 86400;
+            let book_title = clean_display_title(&epub.title).to_string();
+            let ch_title = epub
+                .chapters
+                .get(ch_idx)
+                .map(|c| c.title.trim())
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Chapter {}", ch_idx + 1));
+            let snippet = epub
+                .chapters
+                .get(ch_idx)
+                .and_then(|ch| {
+                    let mut raw = String::new();
+                    for block in &ch.blocks {
+                        if let inkwell_epub::Block::Paragraph { spans, .. } = block {
+                            for sp in spans {
+                                raw.push_str(&sp.text);
+                            }
+                            raw.push(' ');
+                            if raw.chars().count() >= 220 {
+                                break;
+                            }
+                        }
+                    }
+                    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if collapsed.is_empty() {
+                        None
+                    } else if collapsed.chars().count() <= 180 {
+                        Some(collapsed)
+                    } else {
+                        let cut: String = collapsed.chars().take(179).collect();
+                        let cut = cut
+                            .rfind(' ')
+                            .map(|i| &cut[..i])
+                            .unwrap_or(cut.as_str())
+                            .trim_end();
+                        Some(format!("{cut}…"))
+                    }
+                })
+                .unwrap_or_default();
+            let time_read_mins = (prev_total_secs / 60) as u32;
+            Some((
+                book_title,
+                ch_title,
+                snippet,
+                prev_progress_pct,
+                days_ago,
+                time_read_mins,
+            ))
+        } else {
+            None
+        };
+
         self.active_book = Some(ActiveBook {
             entry,
             epub,
@@ -1413,11 +1675,16 @@ impl AppState {
         self.show_colophon = false;
         self.settings_open = false;
         self.show_toc = false;
-        self.toc_show_bookmarks = false;
+        self.toc_tab = TocTab::Chapters;
         self.toc_page = 0;
+        self.ribbon_pos = None;
+        self.book_detail_idx = None;
+        self.book_detail_description = None;
         self.book_search_mode = false;
         self.active_fictionary = None;
         self.active_footnote = None;
+        self.ref_peek = None;
+        self.previously_card = previously_card;
         self.active_zoom_image = None;
         self.last_page_turn = Instant::now();
         self.last_reading_tick = Some(Instant::now());
@@ -1545,6 +1812,110 @@ impl AppState {
             .collect()
     }
 
+    fn ref_rows(&self) -> Vec<TocRow> {
+        const KEYWORDS: &[&str] = &[
+            "map",
+            "timeline",
+            "chronolog",
+            "dramatis personae",
+            "appendix",
+            "glossary",
+            "cast of characters",
+        ];
+        let is_ref_label = |label: &str| -> bool {
+            let lower = label.to_ascii_lowercase();
+            KEYWORDS.iter().any(|kw| lower.contains(kw))
+        };
+
+        let mut seen = std::collections::HashSet::new();
+        let mut refs = Vec::new();
+        for row in self.toc_rows() {
+            if is_ref_label(&row.label) && seen.insert(row.chapter_index) {
+                refs.push(row);
+            }
+        }
+        if let Some(book) = &self.active_book {
+            let (starts, _) = self.estimate_chapter_pages(book);
+            for (idx, ch) in book.epub.chapters.iter().enumerate() {
+                if !ch.title.trim().is_empty() && is_ref_label(&ch.title) && seen.insert(idx) {
+                    refs.push(TocRow {
+                        label: ch.title.clone(),
+                        chapter_index: idx,
+                        start_page: starts.get(idx).copied().unwrap_or(1),
+                    });
+                }
+            }
+        }
+        refs.sort_by_key(|r| r.chapter_index);
+        refs
+    }
+
+    fn first_paragraph_snippet(book: &ActiveBook, chapter_index: usize) -> Option<String> {
+        let ch = book.epub.chapters.get(chapter_index)?;
+        let mut raw = String::new();
+        for block in &ch.blocks {
+            if let inkwell_epub::Block::Paragraph { spans, .. } = block {
+                let mut para = String::new();
+                for sp in spans {
+                    para.push_str(&sp.text);
+                }
+                let collapsed: String = para.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !collapsed.is_empty() {
+                    raw = collapsed;
+                    break;
+                }
+            }
+        }
+        if raw.is_empty() {
+            return None;
+        }
+        let max_chars = 95usize;
+        if raw.chars().count() <= max_chars {
+            Some(raw)
+        } else {
+            let truncated: String = raw.chars().take(max_chars.saturating_sub(1)).collect();
+            Some(format!("{}…", truncated.trim_end()))
+        }
+    }
+
+    fn next_book_in_series(&self, cur: &BookEntry) -> Option<BookEntry> {
+        let cur_series = cur.series.as_deref()?.trim();
+        if cur_series.is_empty() {
+            return None;
+        }
+        let mut peers: Vec<&BookEntry> = self
+            .books
+            .iter()
+            .filter(|b| {
+                b.series
+                    .as_deref()
+                    .map(str::trim)
+                    .map(|s| s.eq_ignore_ascii_case(cur_series))
+                    .unwrap_or(false)
+            })
+            .collect();
+        peers.sort_by(|a, b| {
+            a.series_index
+                .unwrap_or(f32::MAX)
+                .partial_cmp(&b.series_index.unwrap_or(f32::MAX))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+        });
+
+        let found = if let Some(cur_idx) = cur.series_index {
+            peers
+                .iter()
+                .find(|b| b.path != cur.path && b.series_index.map(|i| i > cur_idx).unwrap_or(false))
+                .copied()
+        } else {
+            peers
+                .iter()
+                .position(|b| b.path == cur.path)
+                .and_then(|pos| peers.get(pos + 1).copied())
+        };
+        found.cloned()
+    }
+
     fn current_bookmark_rows(&self) -> Vec<BookmarkRow> {
         let Some(book) = &self.active_book else {
             return Vec::new();
@@ -1562,6 +1933,87 @@ impl AppState {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn current_highlight_rows(&self) -> Vec<HighlightRow> {
+        let Some(book) = &self.active_book else {
+            return Vec::new();
+        };
+        let key = book.entry.path.to_string_lossy();
+        self.book_stats
+            .get(key.as_ref())
+            .map(|st| {
+                st.highlights
+                    .iter()
+                    .map(|h| HighlightRow {
+                        chapter_index: h.chapter_index,
+                        page_index: h.page_index,
+                        text: h.text.clone(),
+                        note: h.note.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn current_page_highlight_excerpt(&self) -> Option<String> {
+        let book = self.active_book.as_ref()?;
+        let ch = book.epub.chapters.get(book.chapter_index)?;
+        let mut all_text = String::new();
+        for block in &ch.blocks {
+            match block {
+                inkwell_epub::Block::Paragraph { spans, .. }
+                | inkwell_epub::Block::Heading { spans, .. } => {
+                    let mut para = String::new();
+                    for sp in spans {
+                        para.push_str(&sp.text);
+                    }
+                    let collapsed: String = para.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !collapsed.is_empty() {
+                        if !all_text.is_empty() {
+                            all_text.push(' ');
+                        }
+                        all_text.push_str(&collapsed);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let chars: Vec<char> = all_text.chars().collect();
+        if chars.is_empty() {
+            return None;
+        }
+        let total_pages = book.pages.len().max(1);
+        let approx_start = (book.page_index * chars.len()) / total_pages;
+        // Snap forward slightly to a word boundary if in the middle of a word.
+        let mut start = approx_start.min(chars.len().saturating_sub(1));
+        if start > 0 && !chars[start - 1].is_whitespace() {
+            if let Some(ws) = chars[start..].iter().position(|c| c.is_whitespace()) {
+                start = (start + ws + 1).min(chars.len().saturating_sub(1));
+            }
+        }
+        let max_len = 160usize;
+        let end = (start + max_len).min(chars.len());
+        let slice: String = chars[start..end].iter().collect();
+        if end < chars.len() {
+            let trimmed = slice
+                .rfind(' ')
+                .map(|i| &slice[..i])
+                .unwrap_or(slice.as_str())
+                .trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(format!("{trimmed}…"))
+            }
+        } else {
+            let trimmed = slice.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
     }
 
     fn is_page_bookmarked(&self, chapter_index: usize, page_index: usize) -> bool {
@@ -1852,12 +2304,15 @@ impl AppState {
         self.hud_visible
             || self.settings_open
             || self.show_toc
+            || self.book_detail_idx.is_some()
             || self.filter_picker.is_some()
             || self.keyboard_open
             || self.stats_open
             || self.wifi_open
             || self.active_fictionary.is_some()
             || self.active_footnote.is_some()
+            || self.ref_peek.is_some()
+            || self.previously_card.is_some()
     }
 
     fn current_overlay_rect(&self) -> Option<Rect> {
@@ -1872,6 +2327,12 @@ impl AppState {
         };
 
         if self.hud_visible && self.screen == ActiveScreen::Reader {
+            add(Rect::full(w, h));
+        }
+        if self.book_detail_idx.is_some()
+            || self.ref_peek.is_some()
+            || self.previously_card.is_some()
+        {
             add(Rect::full(w, h));
         }
         if self.active_fictionary.is_some() || self.active_footnote.is_some() {
@@ -2044,7 +2505,9 @@ impl AppState {
             .round()
             .clamp(0.0, 100.0) as u8;
 
-        let footer_override = match self.settings.footer_mode % 4 {
+        let footer_mode = self.settings.footer_mode % 5;
+        let footer_hairline = footer_mode == 4;
+        let footer_override = match footer_mode {
             0 => None,
             1 => {
                 let rem_pages = pages_in_ch.saturating_sub(page_index + 1);
@@ -2104,6 +2567,30 @@ impl AppState {
             Some(((pages_left_in_ch as f64 / pace_pph) * 60.0).ceil().max(1.0) as u32)
         };
 
+        let scrubber_snippet = if hud_visible && self.scrubber_preview.is_some() {
+            Self::first_paragraph_snippet(book, chapter_index)
+        } else {
+            None
+        };
+        let has_refs = if hud_visible {
+            !self.ref_rows().is_empty()
+        } else {
+            false
+        };
+        let ribbon_active = self.ribbon_pos.is_some();
+        let cur_pos = self
+            .active_book
+            .as_ref()
+            .map(|b| (b.chapter_index, b.page_index));
+        let is_ribbon_page = ribbon_active && self.ribbon_pos == cur_pos;
+        let ribbon_label = if hud_visible {
+            self.ribbon_pos
+                .filter(|&pos| Some(pos) != cur_pos)
+                .map(|(rc, rp)| format!("Ch.{} · p.{}", rc + 1, rp + 1))
+        } else {
+            None
+        };
+
         ReaderHudState {
             book_title: clean_display_title(&book.epub.title).to_string(),
             book_author: normalize_author(&book.epub.author),
@@ -2132,6 +2619,12 @@ impl AppState {
                 .map(|&(_, _, bp)| format!("p. {}", bp.max(1))),
             scrubber_preview: self.scrubber_preview.clone(),
             est_chapter_minutes,
+            footer_hairline,
+            scrubber_snippet,
+            has_refs,
+            ribbon_active,
+            is_ribbon_page,
+            ribbon_label,
         }
     }
 
@@ -2352,7 +2845,20 @@ impl AppState {
                                 .round()
                                 .max(1.0) as u32
                         };
-                        render_book_colophon(
+                        let next_in_series = self.next_book_in_series(&book.entry);
+                        let next_cover: Option<Vec<u8>> = next_in_series.as_ref().and_then(|nb| {
+                            nb.cover_bytes
+                                .clone()
+                                .or_else(|| self.cover_cache.get(&nb.path).cloned().flatten())
+                                .or_else(|| EpubBook::load_cover(&nb.path))
+                        });
+                        let next_title = next_in_series
+                            .as_ref()
+                            .map(|nb| clean_display_title(&nb.title).to_string());
+                        let next_arg = next_title
+                            .as_deref()
+                            .map(|t| (t, next_cover.as_deref()));
+                        render_book_colophon_ex(
                             buf,
                             clean_display_title(&book.epub.title),
                             &normalize_author(&book.epub.author),
@@ -2360,6 +2866,8 @@ impl AppState {
                             display_mins,
                             book.entry.my_rating,
                             book.entry.community_rating,
+                            next_arg,
+                            &self.settings.ex_libris_name,
                             self.ui_font.as_ref(),
                         );
                         return;
@@ -2429,21 +2937,66 @@ impl AppState {
             render_footnote_card(buf, title, body, self.ui_font.as_ref());
         }
 
+        if let Some((_, ref title, ref body, page, _)) = self.ref_peek {
+            render_ref_peek_card(buf, title, body, page, self.ui_font.as_ref());
+        }
+
+        if let Some((ref bt, ref ct, ref sn, pct, days, mins)) = self.previously_card {
+            render_previously_card(buf, bt, ct, sn, pct, days, mins, self.ui_font.as_ref());
+        }
+
         if self.show_toc {
             if let Some(book) = &self.active_book {
-                if self.toc_show_bookmarks {
-                    let bms = self.current_bookmark_rows();
-                    render_bookmarks_sheet(buf, self.ui_font.as_ref(), &bms, self.toc_page);
-                } else {
-                    let rows = self.toc_rows();
-                    render_toc_sheet(
-                        buf,
-                        self.ui_font.as_ref(),
-                        &rows,
-                        book.chapter_index,
-                        self.toc_page,
-                    );
+                let refs = self.ref_rows();
+                let has_refs = !refs.is_empty();
+                match self.toc_tab {
+                    TocTab::Bookmarks => {
+                        let bms = self.current_bookmark_rows();
+                        let hls = self.current_highlight_rows();
+                        render_notebook_sheet(
+                            buf,
+                            self.ui_font.as_ref(),
+                            &bms,
+                            &hls,
+                            self.toc_page,
+                            has_refs,
+                        );
+                    }
+                    TocTab::Refs => {
+                        render_refs_sheet(
+                            buf,
+                            self.ui_font.as_ref(),
+                            &refs,
+                            book.chapter_index,
+                            self.toc_page,
+                        );
+                    }
+                    TocTab::Chapters => {
+                        let rows = self.toc_rows();
+                        render_toc_sheet_ex(
+                            buf,
+                            self.ui_font.as_ref(),
+                            &rows,
+                            book.chapter_index,
+                            self.toc_page,
+                            has_refs,
+                        );
+                    }
                 }
+            }
+        }
+
+        if let Some(lib_idx) = self.book_detail_idx {
+            if let Some(book) = self.books.get(lib_idx) {
+                let mut view_book = book.clone();
+                if view_book.cover_bytes.is_none() {
+                    view_book.cover_bytes = self.cover_cache.get(&view_book.path).cloned().flatten();
+                }
+                let view = BookDetailView {
+                    book: &view_book,
+                    description: self.book_detail_description.as_deref(),
+                };
+                render_book_detail_sheet(buf, &view, self.ui_font.as_ref());
             }
         }
 
@@ -2646,12 +3199,17 @@ impl AppState {
         let mut frontlight_only = false;
 
         let mut token_fetch: Option<(Option<String>, bool)> = None;
+        let mut ex_libris_update: Option<String> = None;
         if let Ok(mut g) = self.web_bridge.lock() {
             if g.token_updated {
                 g.token_updated = false;
                 let fetch = g.fetch_ratings_requested;
                 g.fetch_ratings_requested = false;
                 token_fetch = Some((g.hardcover_token.clone(), fetch));
+            }
+            if g.ex_libris_updated {
+                g.ex_libris_updated = false;
+                ex_libris_update = Some(g.ex_libris_name.clone());
             }
         }
         if let Some((tok, fetch)) = token_fetch {
@@ -2661,6 +3219,14 @@ impl AppState {
                 if let Some(t) = tok {
                     self.spawn_fetch_all_community_ratings(t);
                 }
+            }
+        }
+        if let Some(name) = ex_libris_update {
+            self.settings.ex_libris_name = name;
+            self.persist_state();
+            if self.show_colophon || self.sleeping {
+                dirty = true;
+                base_dirty = true;
             }
         }
 
@@ -2779,6 +3345,8 @@ impl AppState {
                         self.settings_open = false;
                         self.show_toc = false;
                         self.hud_visible = false;
+                        self.book_detail_idx = None;
+                        self.book_detail_description = None;
                         self.keyboard_open = false;
                         self.stats_open = false;
                         self.wifi_open = false;
@@ -2821,6 +3389,9 @@ impl AppState {
                             self.keyboard_open = false;
                         } else if self.stats_open {
                             self.stats_open = false;
+                        } else if self.book_detail_idx.is_some() {
+                            self.book_detail_idx = None;
+                            self.book_detail_description = None;
                         } else if self.show_toc {
                             self.show_toc = false;
                         } else if self.settings_open {
@@ -2852,10 +3423,10 @@ impl AppState {
                                 dirty = true;
                             }
                         } else if self.show_toc {
-                            let count = if self.toc_show_bookmarks {
-                                self.current_bookmark_rows().len()
-                            } else {
-                                self.toc_rows().len()
+                            let count = match self.toc_tab {
+                                TocTab::Bookmarks => self.current_bookmark_rows().len(),
+                                TocTab::Refs => self.ref_rows().len(),
+                                TocTab::Chapters => self.toc_rows().len(),
                             };
                             let total_pages = count.div_ceil(TOC_ROWS_PER_PAGE).max(1);
                             if self.toc_page + 1 < total_pages {
@@ -2874,6 +3445,7 @@ impl AppState {
                             && !self.keyboard_open
                             && !self.stats_open
                             && !self.wifi_open
+                            && self.book_detail_idx.is_none()
                         {
                             let per_page = self.shelf_items_per_page();
                             let total_pages = self.visible_books.len().div_ceil(per_page).max(1);
@@ -2916,6 +3488,7 @@ impl AppState {
                             && !self.keyboard_open
                             && !self.stats_open
                             && !self.wifi_open
+                            && self.book_detail_idx.is_none()
                         {
                             if self.shelf_state.page > 0 {
                                 self.shelf_state.page -= 1;
@@ -2925,12 +3498,48 @@ impl AppState {
                             }
                         }
                     }
-                    InputEvent::LongPress { .. } => {
-                        if self.screen == ActiveScreen::Reader
+                    InputEvent::LongPress { x, y } => {
+                        if self.screen == ActiveScreen::Shelf && !self.has_modal_overlay() {
+                            let has_last_read = self.last_read_entry().is_some();
+                            if let Some(ShelfAction::OpenBook(idx)) = shelf_hit_test(
+                                self.width,
+                                self.height,
+                                self.visible_books.len(),
+                                &self.shelf_state,
+                                has_last_read,
+                                x,
+                                y,
+                            ) {
+                                if let Some(book) = self.visible_books.get(idx).cloned() {
+                                    if book.stack_count <= 1 {
+                                        if let Some(lib_idx) =
+                                            self.books.iter().position(|b| b.path == book.path)
+                                        {
+                                            self.cover_cache
+                                                .entry(book.path.clone())
+                                                .or_insert_with(|| {
+                                                    book.cover_bytes
+                                                        .clone()
+                                                        .or_else(|| EpubBook::load_cover(&book.path))
+                                                });
+                                            let desc = EpubBook::open_metadata(&book.path)
+                                                .ok()
+                                                .and_then(|m| m.description);
+                                            self.book_detail_idx = Some(lib_idx);
+                                            self.book_detail_description = desc;
+                                            dirty = true;
+                                        }
+                                    }
+                                }
+                            }
+                        } else if self.screen == ActiveScreen::Reader
                             && !self.settings_open
                             && !self.show_toc
+                            && self.ref_peek.is_none()
+                            && self.previously_card.is_none()
                             && self.active_zoom_image.is_none()
                         {
+                            let mut matched_fictionary = false;
                             if let Some(db) = &self.fictionary_db {
                                 let series = self
                                     .active_book
@@ -2940,8 +3549,36 @@ impl AppState {
                                 for term in &probe_terms {
                                     if let Some(hit) = db.lookup(term, series) {
                                         self.active_fictionary = Some(hit);
+                                        matched_fictionary = true;
                                         dirty = true;
                                         break;
+                                    }
+                                }
+                            }
+                            if !matched_fictionary {
+                                if let Some(excerpt) = self.current_page_highlight_excerpt() {
+                                    if let Some(book) = &self.active_book {
+                                        let key = book.entry.path.to_string_lossy().into_owned();
+                                        let ch = book.chapter_index;
+                                        let pg = book.page_index;
+                                        let st = self.book_stats.entry(key).or_default();
+                                        if !st
+                                            .highlights
+                                            .iter()
+                                            .any(|h| h.chapter_index == ch && h.page_index == pg)
+                                        {
+                                            st.highlights.push(HighlightEntry {
+                                                chapter_index: ch,
+                                                page_index: pg,
+                                                text: excerpt,
+                                                note: None,
+                                                created_unix: now_unix(),
+                                            });
+                                            self.persist_state();
+                                            info!("Saved highlight to Notebook: Ch.{} p.{}", ch + 1, pg + 1);
+                                            dirty = true;
+                                            base_dirty = true;
+                                        }
                                     }
                                 }
                             }
@@ -2956,6 +3593,7 @@ impl AppState {
                                 (self.settings.font_size_px + delta as f32).clamp(18.0, 64.0);
                             if (new_size - self.settings.font_size_px).abs() >= 0.5 {
                                 self.settings.font_size_px = new_size;
+                                self.settings.reading_profile = 0;
                                 self.repaginate_current_chapter(true, Some(hw));
                                 self.persist_state();
                                 dirty = true;
@@ -3496,6 +4134,127 @@ impl AppState {
             return TapOutcome::default();
         }
 
+        // 1d2. Long-Press "Book Jacket" Details modal sheet on Shelf
+        if let Some(lib_idx) = self.book_detail_idx {
+            let fb_rect = book_detail_hit_rect(self.width, self.height, x, y);
+            if let Some(action) = book_detail_hit_test(self.width, self.height, x, y) {
+                let mut base_dirty = false;
+                match action {
+                    BookDetailAction::ReadBook => {
+                        self.book_detail_idx = None;
+                        self.book_detail_description = None;
+                        if let Some(entry) = self.books.get(lib_idx).cloned() {
+                            if let Err(err) = self.open_book_entry(entry, Some(hw)) {
+                                warn!("Failed to open book from detail sheet: {err}");
+                            }
+                        }
+                        base_dirty = true;
+                    }
+                    BookDetailAction::ToggleFinished => {
+                        if let Some(book) = self.books.get_mut(lib_idx) {
+                            let new_finished = !book.finished;
+                            let new_pct = if new_finished { 100 } else { 0 };
+                            let path = book.path.clone();
+                            let key = path.to_string_lossy().into_owned();
+                            book.finished = new_finished;
+                            book.progress_percent = new_pct;
+                            let prog = self.book_stats.entry(key).or_default();
+                            prog.finished = new_finished;
+                            prog.progress_percent = new_pct;
+                            if new_finished && prog.finished_unix == 0 {
+                                prog.finished_unix = now_unix();
+                            }
+                            if let Some(active) = &mut self.active_book {
+                                if active.entry.path == path {
+                                    active.entry.finished = new_finished;
+                                    active.entry.progress_percent = new_pct;
+                                }
+                            }
+                            self.persist_state();
+                            self.rebuild_visible_books();
+                            self.refresh_web_bridge();
+                            base_dirty = true;
+                        }
+                    }
+                    BookDetailAction::ResetProgress => {
+                        if let Some(book) = self.books.get_mut(lib_idx) {
+                            let path = book.path.clone();
+                            let key = path.to_string_lossy().into_owned();
+                            book.last_chapter = 0;
+                            book.last_page = 0;
+                            book.progress_percent = 0;
+                            book.finished = false;
+                            self.book_progress.insert(key.clone(), (0, 0));
+                            let prog = self.book_stats.entry(key).or_default();
+                            prog.progress_percent = 0;
+                            prog.finished = false;
+                            prog.finished_unix = 0;
+                            if let Some(active) = &mut self.active_book {
+                                if active.entry.path == path {
+                                    active.entry.last_chapter = 0;
+                                    active.entry.last_page = 0;
+                                    active.entry.progress_percent = 0;
+                                    active.entry.finished = false;
+                                }
+                            }
+                            self.persist_state();
+                            self.rebuild_visible_books();
+                            self.refresh_web_bridge();
+                            base_dirty = true;
+                        }
+                    }
+                    BookDetailAction::SetRating(stars) => {
+                        let mut sync_args: Option<(u64, u8, Option<u8>)> = None;
+                        if let Some(book) = self.books.get_mut(lib_idx) {
+                            let new_rating = if book.my_rating == stars { 0 } else { stars };
+                            let path = book.path.clone();
+                            let key = path.to_string_lossy().into_owned();
+                            let is_finished = book.finished;
+                            book.my_rating = new_rating;
+                            let prog = self.book_stats.entry(key).or_default();
+                            prog.my_rating = new_rating;
+                            if let Some(active) = &mut self.active_book {
+                                if active.entry.path == path {
+                                    active.entry.my_rating = new_rating;
+                                }
+                            }
+                            if let Some(hc_id) = path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .and_then(|st| self.book_metadata.get(st))
+                                .and_then(|m| m.hc_id)
+                            {
+                                let status_id = if is_finished { 3 } else { 2 };
+                                let rating_opt = if new_rating > 0 { Some(new_rating) } else { None };
+                                sync_args = Some((hc_id, status_id, rating_opt));
+                            }
+                            self.persist_state();
+                            self.rebuild_visible_books();
+                            self.refresh_web_bridge();
+                            base_dirty = true;
+                        }
+                        if let (Some(token), Some((hc_id, status_id, rating_opt))) =
+                            (self.hardcover_token.clone(), sync_args)
+                        {
+                            if self.wifi_enabled {
+                                spawn_sync_hardcover_book(token, hc_id, status_id, rating_opt);
+                            }
+                        }
+                    }
+                    BookDetailAction::Close => {
+                        self.book_detail_idx = None;
+                        self.book_detail_description = None;
+                    }
+                }
+                return TapOutcome {
+                    dirty: true,
+                    base_dirty,
+                    feedback_rect: fb_rect,
+                };
+            }
+            return TapOutcome::default();
+        }
+
         // 1e. Author / Series filter picker (or In-Book Search results) overlay
         if let Some(kind) = self.filter_picker {
             let fb_rect = filter_hit_rect(
@@ -3619,22 +4378,67 @@ impl AppState {
             return TapOutcome::default();
         }
 
-        // 2. Table of Contents / Bookmarks drawer
+        // 2. Table of Contents / Notebook / Refs drawer
         if self.show_toc {
-            let (act, fb_rect, total_items) = if self.toc_show_bookmarks {
-                let bms = self.current_bookmark_rows();
-                (
-                    bookmarks_hit_test(self.width, self.height, x, y, &bms, self.toc_page),
-                    bookmarks_hit_rect(self.width, self.height, x, y, &bms, self.toc_page),
-                    bms.len(),
-                )
-            } else {
-                let rows = self.toc_rows();
-                (
-                    toc_hit_test(self.width, self.height, x, y, &rows, self.toc_page),
-                    toc_hit_rect(self.width, self.height, x, y, &rows, self.toc_page),
-                    rows.len(),
-                )
+            let refs = self.ref_rows();
+            let has_refs = !refs.is_empty();
+            let (act, fb_rect, total_items) = match self.toc_tab {
+                TocTab::Bookmarks => {
+                    let bms = self.current_bookmark_rows();
+                    let hls = self.current_highlight_rows();
+                    (
+                        notebook_hit_test(
+                            self.width,
+                            self.height,
+                            x,
+                            y,
+                            &bms,
+                            &hls,
+                            self.toc_page,
+                            has_refs,
+                        ),
+                        notebook_hit_rect(
+                            self.width,
+                            self.height,
+                            x,
+                            y,
+                            &bms,
+                            &hls,
+                            self.toc_page,
+                            has_refs,
+                        ),
+                        bms.len() + hls.len(),
+                    )
+                }
+                TocTab::Refs => (
+                    refs_hit_test(self.width, self.height, x, y, &refs, self.toc_page),
+                    refs_hit_rect(self.width, self.height, x, y, &refs, self.toc_page),
+                    refs.len(),
+                ),
+                TocTab::Chapters => {
+                    let rows = self.toc_rows();
+                    (
+                        toc_hit_test_ex(
+                            self.width,
+                            self.height,
+                            x,
+                            y,
+                            &rows,
+                            self.toc_page,
+                            has_refs,
+                        ),
+                        toc_hit_rect_ex(
+                            self.width,
+                            self.height,
+                            x,
+                            y,
+                            &rows,
+                            self.toc_page,
+                            has_refs,
+                        ),
+                        rows.len(),
+                    )
+                }
             };
             if let Some(action) = act {
                 let mut base_dirty = false;
@@ -3657,8 +4461,124 @@ impl AppState {
                         self.persist_state();
                         base_dirty = true;
                     }
+                    TocAction::SelectHighlight(idx) => {
+                        let target = self.active_book.as_ref().and_then(|book| {
+                            let key = book.entry.path.to_string_lossy();
+                            self.book_stats
+                                .get(key.as_ref())
+                                .and_then(|st| st.highlights.get(idx))
+                                .map(|h| (h.chapter_index, h.page_index))
+                        });
+                        if let Some((ch, pg)) = target {
+                            self.push_jump_back();
+                            self.goto_chapter(ch, false, Some(hw));
+                            if let Some(book) = &mut self.active_book {
+                                book.page_index = pg.min(book.pages.len().saturating_sub(1));
+                            }
+                            self.show_toc = false;
+                            self.scrubber_preview = None;
+                            self.persist_state();
+                            base_dirty = true;
+                        }
+                    }
+                    TocAction::DeleteHighlight(idx) => {
+                        if let Some(book) = &self.active_book {
+                            let key = book.entry.path.to_string_lossy().into_owned();
+                            if let Some(st) = self.book_stats.get_mut(&key) {
+                                if idx < st.highlights.len() {
+                                    st.highlights.remove(idx);
+                                    self.persist_state();
+                                }
+                            }
+                        }
+                    }
+                    TocAction::SelectRef(ch) => {
+                        let mut ref_title = format!("Reference {}", ch + 1);
+                        let mut ref_body = String::new();
+                        let map_image: Option<Vec<u8>> = if let Some(book) = &mut self.active_book {
+                            let _ = book.epub.ensure_chapter_loaded(ch);
+                            if let Some(chapter) = book.epub.chapters.get(ch) {
+                                let t = chapter.title.trim();
+                                if !t.is_empty() {
+                                    ref_title = t.to_string();
+                                }
+                                let mut first_img: Option<Vec<u8>> = None;
+                                let mut text_chars = 0usize;
+                                for block in &chapter.blocks {
+                                    match block {
+                                        inkwell_epub::Block::Image { bytes, .. } => {
+                                            if first_img.is_none() && !bytes.is_empty() {
+                                                first_img = Some(bytes.clone());
+                                            }
+                                        }
+                                        inkwell_epub::Block::Paragraph { spans, .. }
+                                        | inkwell_epub::Block::Heading { spans, .. } => {
+                                            let mut para = String::new();
+                                            for sp in spans {
+                                                para.push_str(&sp.text);
+                                            }
+                                            let collapsed: String = para
+                                                .split_whitespace()
+                                                .collect::<Vec<_>>()
+                                                .join(" ");
+                                            if !collapsed.is_empty() {
+                                                text_chars += collapsed.chars().count();
+                                                if !ref_body.is_empty() {
+                                                    ref_body.push('\n');
+                                                }
+                                                ref_body.push_str(&collapsed);
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if text_chars < 120 {
+                                    first_img
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        self.show_toc = false;
+                        self.scrubber_preview = None;
+                        if let Some(bytes) = map_image {
+                            self.push_jump_back();
+                            self.active_zoom_image = Some(ImageViewerState {
+                                bytes,
+                                zoom: 1.0,
+                                pan_x: 0,
+                                pan_y: 0,
+                                rotated_90: false,
+                                show_controls: true,
+                                last_viewport: None,
+                            });
+                        } else {
+                            let mut scratch = GrayBuffer::new(self.width, self.height, 255);
+                            let total_pages = render_ref_peek_card(
+                                &mut scratch,
+                                &ref_title,
+                                &ref_body,
+                                0,
+                                self.ui_font.as_ref(),
+                            );
+                            self.ref_peek = Some((ch, ref_title, ref_body, 0, total_pages.max(1)));
+                        }
+                        base_dirty = true;
+                    }
                     TocAction::SwitchTab(show_bm) => {
-                        self.toc_show_bookmarks = show_bm;
+                        self.toc_tab = if show_bm {
+                            TocTab::Bookmarks
+                        } else {
+                            TocTab::Chapters
+                        };
+                        self.toc_page = 0;
+                    }
+                    TocAction::SwitchTabMode(tab) => {
+                        self.toc_tab = tab;
                         self.toc_page = 0;
                     }
                     TocAction::PrevPage => {
@@ -3683,7 +4603,62 @@ impl AppState {
             return TapOutcome::default();
         }
 
-        // 3. Fictionary / Footnote card dismissal
+        // 3. Previously / Ref Peek / Fictionary / Footnote card handling
+        if self.previously_card.is_some() {
+            self.previously_card = None;
+            return TapOutcome {
+                dirty: true,
+                base_dirty: true,
+                feedback_rect: None,
+            };
+        }
+        if let Some((ch_idx, _, _, page, total_pages)) = self.ref_peek.as_ref().map(|(c, t, b, p, tp)| (*c, t.clone(), b.clone(), *p, *tp)) {
+            if let Some(action) = ref_peek_hit_test(self.width, self.height, total_pages, x, y) {
+                match action {
+                    RefPeekAction::PrevPage => {
+                        if let Some((_, _, _, ref mut p, _)) = self.ref_peek {
+                            *p = page.saturating_sub(1);
+                        }
+                        return TapOutcome {
+                            dirty: true,
+                            base_dirty: false,
+                            feedback_rect: None,
+                        };
+                    }
+                    RefPeekAction::NextPage => {
+                        if let Some((_, _, _, ref mut p, tp)) = self.ref_peek {
+                            if page + 1 < tp {
+                                *p = page + 1;
+                            }
+                        }
+                        return TapOutcome {
+                            dirty: true,
+                            base_dirty: false,
+                            feedback_rect: None,
+                        };
+                    }
+                    RefPeekAction::OpenFullChapter => {
+                        self.ref_peek = None;
+                        self.push_jump_back();
+                        self.goto_chapter(ch_idx, false, Some(hw));
+                        return TapOutcome {
+                            dirty: true,
+                            base_dirty: true,
+                            feedback_rect: None,
+                        };
+                    }
+                    RefPeekAction::Close => {
+                        self.ref_peek = None;
+                        return TapOutcome {
+                            dirty: true,
+                            base_dirty: true,
+                            feedback_rect: None,
+                        };
+                    }
+                }
+            }
+            return TapOutcome::default();
+        }
         if self.active_fictionary.is_some() {
             if hit_test_dismiss(self.width, self.height, x, y) {
                 self.active_fictionary = None;
@@ -3879,8 +4854,15 @@ impl AppState {
             }
             ActiveScreen::Reader => {
                 if self.show_colophon {
-                    let fb_rect = colophon_hit_rect(self.width, self.height, x, y);
-                    if let Some(action) = colophon_hit_test(self.width, self.height, x, y) {
+                    let next_in_series = self
+                        .active_book
+                        .as_ref()
+                        .and_then(|b| self.next_book_in_series(&b.entry));
+                    let has_next = next_in_series.is_some();
+                    let fb_rect = colophon_hit_rect_ex(self.width, self.height, has_next, x, y);
+                    if let Some(action) =
+                        colophon_hit_test_ex(self.width, self.height, has_next, x, y)
+                    {
                         match action {
                             ColophonAction::SetRating(rating) => {
                                 let mut sync_hc_id = None;
@@ -3908,6 +4890,15 @@ impl AppState {
                                 {
                                     if self.wifi_enabled {
                                         spawn_sync_hardcover_book(token, hc_id, 3, Some(rating));
+                                    }
+                                }
+                            }
+                            ColophonAction::OpenNextInSeries => {
+                                self.record_reading_session(false);
+                                self.show_colophon = false;
+                                if let Some(next_entry) = next_in_series {
+                                    if let Err(err) = self.open_book_entry(next_entry, Some(hw)) {
+                                        warn!("Failed to open next book in series: {err}");
                                     }
                                 }
                             }
@@ -3969,11 +4960,48 @@ impl AppState {
                                     .as_ref()
                                     .map(|b| b.chapter_index)
                                     .unwrap_or(0);
-                                self.toc_show_bookmarks = false;
+                                self.toc_tab = TocTab::Chapters;
                                 self.toc_page = page_for_chapter(&rows, cur_ch);
                                 self.show_toc = true;
                                 self.settings_open = false;
                                 self.hud_visible = false;
+                            }
+                            HudAction::OpenRefs => {
+                                self.toc_tab = TocTab::Refs;
+                                self.toc_page = 0;
+                                self.show_toc = true;
+                                self.settings_open = false;
+                                self.hud_visible = false;
+                            }
+                            HudAction::ToggleRibbon => {
+                                let cur = self
+                                    .active_book
+                                    .as_ref()
+                                    .map(|b| (b.chapter_index, b.page_index));
+                                if self.ribbon_pos == cur {
+                                    self.ribbon_pos = None;
+                                } else {
+                                    self.ribbon_pos = cur;
+                                }
+                                base_dirty = true;
+                            }
+                            HudAction::JumpToRibbon => {
+                                if let (Some((rc, rp)), Some((cur_ch, cur_pg))) = (
+                                    self.ribbon_pos,
+                                    self.active_book
+                                        .as_ref()
+                                        .map(|b| (b.chapter_index, b.page_index)),
+                                ) {
+                                    self.push_jump_back();
+                                    self.goto_chapter(rc, false, Some(hw));
+                                    if let Some(book) = &mut self.active_book {
+                                        book.page_index = rp.min(book.pages.len().saturating_sub(1));
+                                    }
+                                    self.ribbon_pos = Some((cur_ch, cur_pg));
+                                    self.scrubber_preview = None;
+                                    self.persist_state();
+                                    base_dirty = true;
+                                }
                             }
                             HudAction::ToggleDarkMode => {
                                 self.settings.dark_mode = !self.settings.dark_mode;
@@ -4077,7 +5105,7 @@ impl AppState {
                                 }
                             }
                             HudAction::CycleFooter => {
-                                self.settings.footer_mode = (self.settings.footer_mode + 1) % 4;
+                                self.settings.footer_mode = (self.settings.footer_mode + 1) % 5;
                                 self.invalidate_page_cache();
                                 self.persist_state();
                                 base_dirty = true;
@@ -4096,8 +5124,8 @@ impl AppState {
                     return TapOutcome::default();
                 }
 
-                // Top-right corner dog-ear bookmark toggle
-                if x >= self.width.saturating_sub(100) && y <= 100 {
+                // Direct Top-Right Corner Dog-Ear bookmark toggle (120×120 target)
+                if x >= self.width.saturating_sub(120) && y <= 120 {
                     self.toggle_current_bookmark();
                     return TapOutcome {
                         dirty: true,
@@ -4106,7 +5134,7 @@ impl AppState {
                     };
                 }
 
-                // Bottom footer tap zone: cycles Page / Ch time left / Book time left / Hidden.
+                // Bottom footer tap zone: cycles Page / Ch time left / Book time left / Hidden / Hairline.
                 // In Paper view the folio is centered, so cover both bottom-center and bottom-right
                 // with a generous 96px bezel-friendly height.
                 let footer_min_x = if self.settings.book_paper_mode {
@@ -4115,7 +5143,7 @@ impl AppState {
                     self.width / 2
                 };
                 if y >= self.height.saturating_sub(96) && x >= footer_min_x {
-                    self.settings.footer_mode = (self.settings.footer_mode + 1) % 4;
+                    self.settings.footer_mode = (self.settings.footer_mode + 1) % 5;
                     self.invalidate_page_cache();
                     self.persist_state();
                     return TapOutcome {
@@ -4146,6 +5174,38 @@ impl AppState {
                             }
                         }
 
+                        // Clickable in-book HTML TOC & internal hyperlinks
+                        let link_target: Option<(usize, Rect)> =
+                            book.pages.get(book.page_index).and_then(|page| {
+                                let cur_ch = book.chapter_index;
+                                let lslop = 8u32;
+                                page.link_anchors.iter().find_map(|anchor| {
+                                    let r = anchor.rect;
+                                    if x >= r.x.saturating_sub(lslop)
+                                        && x <= r.x.saturating_add(r.w).saturating_add(lslop)
+                                        && y >= r.y.saturating_sub(lslop)
+                                        && y <= r.y.saturating_add(r.h).saturating_add(lslop)
+                                    {
+                                        book.epub
+                                            .resolve_internal_link_chapter(cur_ch, &anchor.href)
+                                            .filter(|&tch| tch < book.epub.chapters.len())
+                                            .map(|tch| (tch, r))
+                                    } else {
+                                        None
+                                    }
+                                })
+                            });
+                        if let Some((target_ch, anchor_rect)) = link_target {
+                            self.push_jump_back();
+                            self.goto_chapter(target_ch, false, Some(hw));
+                            self.persist_state();
+                            return TapOutcome {
+                                dirty: true,
+                                base_dirty: true,
+                                feedback_rect: Some(anchor_rect),
+                            };
+                        }
+
                         // In-book map / illustration tap-to-zoom hit-test
                         let ix = x as i32;
                         let iy = y as i32;
@@ -4174,28 +5234,37 @@ impl AppState {
                     }
                 }
 
-                // Classic e-ink reading touch zones: Left 28% prev, Right 28% next, Center 44% HUD
-                let frac_x = (x as f32) / (self.width.max(1) as f32);
-                if frac_x < 0.28 {
-                    self.prev_page(Some(hw));
-                    TapOutcome {
-                        dirty: true,
-                        base_dirty: true,
-                        feedback_rect: None,
+                // One-handed & ergonomic reader tap-zone profiles (`settings.tap_profile`)
+                match resolve_reader_tap_zone(
+                    self.settings.tap_profile,
+                    self.width,
+                    self.height,
+                    x,
+                    y,
+                ) {
+                    ReaderTapZone::PrevPage => {
+                        self.prev_page(Some(hw));
+                        TapOutcome {
+                            dirty: true,
+                            base_dirty: true,
+                            feedback_rect: None,
+                        }
                     }
-                } else if frac_x > 0.72 {
-                    self.next_page(Some(hw));
-                    TapOutcome {
-                        dirty: true,
-                        base_dirty: true,
-                        feedback_rect: None,
+                    ReaderTapZone::NextPage => {
+                        self.next_page(Some(hw));
+                        TapOutcome {
+                            dirty: true,
+                            base_dirty: true,
+                            feedback_rect: None,
+                        }
                     }
-                } else {
-                    self.hud_visible = true;
-                    TapOutcome {
-                        dirty: true,
-                        base_dirty: false,
-                        feedback_rect: None,
+                    ReaderTapZone::ToggleHud => {
+                        self.hud_visible = true;
+                        TapOutcome {
+                            dirty: true,
+                            base_dirty: false,
+                            feedback_rect: None,
+                        }
                     }
                 }
             }
@@ -4265,22 +5334,26 @@ impl AppState {
             }
             SettingsAction::DecreaseFontSize => {
                 self.settings.font_size_px = (self.settings.font_size_px - 2.0).clamp(18.0, 64.0);
+                self.settings.reading_profile = 0;
                 self.repaginate_current_chapter(true, Some(hw));
                 base_dirty = true;
             }
             SettingsAction::IncreaseFontSize => {
                 self.settings.font_size_px = (self.settings.font_size_px + 2.0).clamp(18.0, 64.0);
+                self.settings.reading_profile = 0;
                 self.repaginate_current_chapter(true, Some(hw));
                 base_dirty = true;
             }
             SettingsAction::DecreaseBold => {
                 self.settings.bold_level = self.settings.bold_level.saturating_sub(1);
+                self.settings.reading_profile = 0;
                 self.invalidate_page_cache();
                 self.overlay_backdrop = None;
                 base_dirty = true;
             }
             SettingsAction::IncreaseBold => {
                 self.settings.bold_level = (self.settings.bold_level + 1).min(5);
+                self.settings.reading_profile = 0;
                 self.invalidate_page_cache();
                 self.overlay_backdrop = None;
                 base_dirty = true;
@@ -4289,6 +5362,7 @@ impl AppState {
                 self.settings.line_height =
                     ((self.settings.line_height - 0.06) * 100.0).round() / 100.0;
                 self.settings.line_height = self.settings.line_height.clamp(1.10, 2.00);
+                self.settings.reading_profile = 0;
                 self.repaginate_current_chapter(true, Some(hw));
                 base_dirty = true;
             }
@@ -4296,6 +5370,7 @@ impl AppState {
                 self.settings.line_height =
                     ((self.settings.line_height + 0.06) * 100.0).round() / 100.0;
                 self.settings.line_height = self.settings.line_height.clamp(1.10, 2.00);
+                self.settings.reading_profile = 0;
                 self.repaginate_current_chapter(true, Some(hw));
                 base_dirty = true;
             }
@@ -4303,6 +5378,7 @@ impl AppState {
                 let (mx, my) = preset.to_margins();
                 self.settings.margin_x = mx;
                 self.settings.margin_y = my;
+                self.settings.reading_profile = 0;
                 self.repaginate_current_chapter(true, Some(hw));
                 base_dirty = true;
             }
@@ -4361,6 +5437,51 @@ impl AppState {
                 self.overlay_backdrop = None;
                 base_dirty = true;
             }
+            SettingsAction::ApplyReadingProfile(p) => {
+                match p {
+                    1 => {
+                        self.settings.font_size_px = 34.0;
+                        self.settings.line_height = 1.40;
+                        self.settings.margin_x = 72;
+                        self.settings.margin_y = 84;
+                        self.settings.bold_level = 1;
+                        self.settings.dark_mode = false;
+                        self.settings.reading_profile = 1;
+                    }
+                    2 => {
+                        self.settings.font_size_px = 38.0;
+                        self.settings.line_height = 1.48;
+                        self.settings.margin_x = 64;
+                        self.settings.margin_y = 78;
+                        self.settings.bold_level = 2;
+                        self.settings.reading_profile = 2;
+                    }
+                    3 => {
+                        self.settings.font_size_px = 30.0;
+                        self.settings.line_height = 1.32;
+                        self.settings.margin_x = 48;
+                        self.settings.margin_y = 64;
+                        self.settings.bold_level = 1;
+                        self.settings.reading_profile = 3;
+                    }
+                    _ => {
+                        self.settings.reading_profile = 0;
+                    }
+                }
+                self.repaginate_current_chapter(true, Some(hw));
+                self.invalidate_page_cache();
+                self.overlay_backdrop = None;
+                base_dirty = true;
+            }
+            SettingsAction::CycleTapProfile => {
+                self.settings.tap_profile = (self.settings.tap_profile + 1) % 4;
+            }
+            SettingsAction::CycleFooterMode => {
+                self.settings.footer_mode = (self.settings.footer_mode + 1) % 5;
+                self.invalidate_page_cache();
+                self.overlay_backdrop = None;
+                base_dirty = true;
+            }
             SettingsAction::ToggleWifi => {
                 self.settings_open = false;
                 self.wifi_open = true;
@@ -4406,6 +5527,74 @@ impl AppState {
             self.persist_state();
         }
         base_dirty
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReaderTapZone {
+    PrevPage,
+    NextPage,
+    ToggleHud,
+}
+
+fn resolve_reader_tap_zone(profile: u8, w: u32, h: u32, x: u32, y: u32) -> ReaderTapZone {
+    let w = w.max(1);
+    let h = h.max(1);
+    match profile % 4 {
+        // 1: Right-Hand — right 45% = NextPage, left 20% = PrevPage,
+        //    bottom-right thumb back (y > 75% && 50% < x < 75%) = PrevPage, center = ToggleHud.
+        1 => {
+            if y > (h * 75) / 100 && x > (w * 50) / 100 && x < (w * 75) / 100 {
+                ReaderTapZone::PrevPage
+            } else if x < (w * 20) / 100 {
+                ReaderTapZone::PrevPage
+            } else if x >= (w * 55) / 100 {
+                ReaderTapZone::NextPage
+            } else {
+                ReaderTapZone::ToggleHud
+            }
+        }
+        // 2: Left-Hand — left 45% = NextPage, right 20% = PrevPage,
+        //    bottom-left thumb back (y > 75% && 25% < x < 50%) = PrevPage, center = ToggleHud.
+        2 => {
+            if y > (h * 75) / 100 && x > (w * 25) / 100 && x < (w * 50) / 100 {
+                ReaderTapZone::PrevPage
+            } else if x >= (w * 80) / 100 {
+                ReaderTapZone::PrevPage
+            } else if x < (w * 45) / 100 {
+                ReaderTapZone::NextPage
+            } else {
+                ReaderTapZone::ToggleHud
+            }
+        }
+        // 3: Bottom-Thumb — bottom 35% right half = NextPage, bottom 35% left half = PrevPage,
+        //    upper-right 25% = NextPage, upper-left 25% = PrevPage, upper-center = ToggleHud.
+        3 => {
+            if y >= (h * 65) / 100 {
+                if x >= w / 2 {
+                    ReaderTapZone::NextPage
+                } else {
+                    ReaderTapZone::PrevPage
+                }
+            } else if x >= (w * 75) / 100 {
+                ReaderTapZone::NextPage
+            } else if x < (w * 25) / 100 {
+                ReaderTapZone::PrevPage
+            } else {
+                ReaderTapZone::ToggleHud
+            }
+        }
+        // 0: Standard — left 28% = PrevPage, right 28% = NextPage, center = ToggleHud.
+        _ => {
+            let frac_x = (x as f32) / (w as f32);
+            if frac_x < 0.28 {
+                ReaderTapZone::PrevPage
+            } else if frac_x > 0.72 {
+                ReaderTapZone::NextPage
+            } else {
+                ReaderTapZone::ToggleHud
+            }
+        }
     }
 }
 
@@ -4559,6 +5748,8 @@ fn scan_library_cached(dir: &Path, index_path: &Path) -> Vec<BookEntry> {
                     last_chapter: 0,
                     last_page: 0,
                     stack_count: 0,
+                    stack_finished_count: 0,
+                    is_up_next: false,
                     progress_percent: 0,
                     finished: false,
                     total_seconds_read: 0,
@@ -4618,6 +5809,8 @@ fn book_entry_from_path(path: &Path) -> Result<BookEntry> {
         last_chapter: 0,
         last_page: 0,
         stack_count: 0,
+        stack_finished_count: 0,
+        is_up_next: false,
         progress_percent: 0,
         finished: false,
         total_seconds_read: 0,
@@ -4761,6 +5954,7 @@ fn main() -> Result<()> {
     };
 
     let init_wifi = settings.wifi_enabled;
+    let init_ex_libris = settings.ex_libris_name.clone();
     let init_w = if settings.landscape && is_headless {
         DEFAULT_HEIGHT
     } else {
@@ -4835,6 +6029,9 @@ fn main() -> Result<()> {
         web_bridge: Arc::new(Mutex::new(WebSyncBridge {
             hardcover_token: persisted.hardcover_token,
             goodreads_csv: String::new(),
+            bookmarks_markdown: String::new(),
+            ex_libris_name: init_ex_libris,
+            ex_libris_updated: false,
             token_updated: false,
             fetch_ratings_requested: false,
         })),
@@ -4850,17 +6047,22 @@ fn main() -> Result<()> {
         hud_visible: false,
         hud_show_author: false,
         jump_back_stack: Vec::new(),
+        ribbon_pos: None,
         scrubber_preview: None,
         show_colophon: false,
         settings_open: cli.show_settings,
         settings_tab,
         show_toc: false,
-        toc_show_bookmarks: false,
+        toc_tab: TocTab::Chapters,
         toc_page: 0,
+        book_detail_idx: None,
+        book_detail_description: None,
         sleeping: cli.sleep_cover,
         fictionary_db,
         active_fictionary: None,
         active_footnote: None,
+        ref_peek: None,
+        previously_card: None,
         active_zoom_image: None,
         page_cache,
         page_cache_order,
@@ -5029,6 +6231,7 @@ mod tests {
                 finished_unix: 0,
                 last_opened_unix: 1_700_000_000,
                 my_rating: 5,
+                highlights: Vec::new(),
             },
         );
         let mut daily_stats = BTreeMap::new();
@@ -5096,5 +6299,35 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_handed_tap_zone_profiles() {
+        let w = 1000u32;
+        let h = 1400u32;
+
+        // Profile 0: Standard (left 28% prev, right 28% next, center HUD)
+        assert_eq!(resolve_reader_tap_zone(0, w, h, 100, 700), ReaderTapZone::PrevPage);
+        assert_eq!(resolve_reader_tap_zone(0, w, h, 500, 700), ReaderTapZone::ToggleHud);
+        assert_eq!(resolve_reader_tap_zone(0, w, h, 850, 700), ReaderTapZone::NextPage);
+
+        // Profile 1: Right-Hand
+        assert_eq!(resolve_reader_tap_zone(1, w, h, 150, 700), ReaderTapZone::PrevPage);
+        assert_eq!(resolve_reader_tap_zone(1, w, h, 400, 700), ReaderTapZone::ToggleHud);
+        assert_eq!(resolve_reader_tap_zone(1, w, h, 650, 700), ReaderTapZone::NextPage);
+        assert_eq!(resolve_reader_tap_zone(1, w, h, 620, 1200), ReaderTapZone::PrevPage);
+
+        // Profile 2: Left-Hand
+        assert_eq!(resolve_reader_tap_zone(2, w, h, 300, 700), ReaderTapZone::NextPage);
+        assert_eq!(resolve_reader_tap_zone(2, w, h, 600, 700), ReaderTapZone::ToggleHud);
+        assert_eq!(resolve_reader_tap_zone(2, w, h, 850, 700), ReaderTapZone::PrevPage);
+        assert_eq!(resolve_reader_tap_zone(2, w, h, 380, 1200), ReaderTapZone::PrevPage);
+
+        // Profile 3: Bottom-Thumb
+        assert_eq!(resolve_reader_tap_zone(3, w, h, 200, 1200), ReaderTapZone::PrevPage);
+        assert_eq!(resolve_reader_tap_zone(3, w, h, 800, 1200), ReaderTapZone::NextPage);
+        assert_eq!(resolve_reader_tap_zone(3, w, h, 500, 400), ReaderTapZone::ToggleHud);
+        assert_eq!(resolve_reader_tap_zone(3, w, h, 100, 400), ReaderTapZone::PrevPage);
+        assert_eq!(resolve_reader_tap_zone(3, w, h, 900, 400), ReaderTapZone::NextPage);
     }
 }
