@@ -1420,7 +1420,7 @@ impl AppState {
                     })
                     .max_by_key(|(_, b)| (b.last_opened_unix, b.progress_percent))
             });
-        if let Some(last) = self.last_read_entry().filter(|b| !b.finished) {
+        if let Some(last) = self.last_read_entry() {
             if let Some((idx, _)) = best {
                 self.shelf_state.hero_book_index = Some(idx);
             } else {
@@ -1502,6 +1502,8 @@ impl AppState {
     fn last_read_entry(&self) -> Option<BookEntry> {
         if let Some(active) = &self.active_book {
             let mut e = active.entry.clone();
+            e.last_chapter = active.chapter_index;
+            e.last_page = active.page_index;
             if e.cover_bytes.is_none() {
                 e.cover_bytes = active.epub.cover.clone();
             }
