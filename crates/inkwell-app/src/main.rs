@@ -1425,6 +1425,29 @@ impl AppState {
             }
         }
 
+        // Ensure the Currently Reading Hero banner book always has its cover loaded.
+        if let Some(hero_idx) = self.shelf_state.hero_book_index {
+            if let Some(book) = self.visible_books.get_mut(hero_idx) {
+                if book.cover_bytes.is_none() {
+                    let bytes = self
+                        .cover_cache
+                        .entry(book.path.clone())
+                        .or_insert_with(|| EpubBook::load_cover(&book.path))
+                        .clone();
+                    book.cover_bytes = bytes;
+                }
+            }
+        }
+
+        // Ensure the open Book Jacket sheet always has its cover cached.
+        if let Some(lib_idx) = self.book_detail_idx {
+            if let Some(book) = self.books.get(lib_idx) {
+                self.cover_cache
+                    .entry(book.path.clone())
+                    .or_insert_with(|| EpubBook::load_cover(&book.path));
+            }
+        }
+
         // Also ensure the Last-Read book's cover is cached for the bottom-center quick-resume pill.
         if let Some(last_path) = self.last_book_path.as_deref() {
             let p = PathBuf::from(last_path);
@@ -2990,7 +3013,12 @@ impl AppState {
             if let Some(book) = self.books.get(lib_idx) {
                 let mut view_book = book.clone();
                 if view_book.cover_bytes.is_none() {
-                    view_book.cover_bytes = self.cover_cache.get(&view_book.path).cloned().flatten();
+                    view_book.cover_bytes = self
+                        .cover_cache
+                        .get(&view_book.path)
+                        .cloned()
+                        .flatten()
+                        .or_else(|| EpubBook::load_cover(&view_book.path));
                 }
                 let view = BookDetailView {
                     book: &view_book,
