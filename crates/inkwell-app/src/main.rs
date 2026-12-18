@@ -1381,13 +1381,41 @@ impl AppState {
             return;
         }
         let best = self
-            .visible_books
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| {
-                !b.finished && (b.progress_percent > 0 || b.last_opened_unix > 0)
+            .last_book_path
+            .as_deref()
+            .and_then(|lp| {
+                let target_path = Path::new(lp);
+                // 1) Exact book match in visible_books
+                if let Some(hit) = self
+                    .visible_books
+                    .iter()
+                    .enumerate()
+                    .find(|(_, b)| b.path == target_path && !b.finished)
+                {
+                    return Some(hit);
+                }
+                // 2) If that book is folded inside a Series Stack, match its stack
+                let target_series = self
+                    .books
+                    .iter()
+                    .find(|b| b.path == target_path && !b.finished)
+                    .and_then(|b| b.series.as_deref());
+                if let Some(series) = target_series {
+                    return self.visible_books.iter().enumerate().find(|(_, b)| {
+                        b.stack_count >= 2 && b.series.as_deref() == Some(series)
+                    });
+                }
+                None
             })
-            .max_by_key(|(_, b)| (b.last_opened_unix, b.progress_percent));
+            .or_else(|| {
+                self.visible_books
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| {
+                        !b.finished && (b.progress_percent > 0 || b.last_opened_unix > 0)
+                    })
+                    .max_by_key(|(_, b)| (b.last_opened_unix, b.progress_percent))
+            });
         if let Some((idx, b)) = best {
             self.shelf_state.hero_book_index = Some(idx);
             self.shelf_state.hero_chapter_label = Some(format!("Ch. {}", b.last_chapter + 1));
